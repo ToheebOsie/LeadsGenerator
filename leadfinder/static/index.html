@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#17231f">
+  <title>Second Pair · Lead Finder</title>
+  <link rel="stylesheet" href="/static/dashboard.css">
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="Second Pair Lead Finder home">
+        <span class="brand-mark">SP</span>
+        <span><strong>SECOND PAIR</strong><small>EDITORIAL LEAD FINDER</small></span>
+      </a>
+      <div class="topbar-right">
+        <span id="scheduler-pill" class="pill neutral"><i></i> Scheduler unknown</span>
+        <span id="version" class="version">v0.3.6</span>
+        <button id="refresh-button" class="button button-quiet" type="button">Refresh</button>
+      </div>
+    </header>
+
+    <main>
+      <section class="intro-row">
+        <div>
+          <p class="eyebrow">OPERATIONS CONSOLE</p>
+          <h1>Lead discovery, under control.</h1>
+          <p class="subhead">Monitor scheduled searches, manage qualification, and review the leads entering your pipeline.</p>
+        </div>
+        <div class="updated">Last updated <strong id="last-updated">—</strong></div>
+      </section>
+
+      <section id="auth-panel" class="panel auth-panel">
+        <div class="auth-copy">
+          <span class="icon-disc">⌑</span>
+          <div><h2>Connect to your dashboard</h2><p>Enter the <code>DASHBOARD_API_TOKEN</code> configured in your server's <code>.env</code> file. It is kept in this browser tab only.</p></div>
+        </div>
+        <form id="auth-form" class="auth-form">
+          <input id="token-input" type="password" autocomplete="off" placeholder="Dashboard access token" aria-label="Dashboard access token" required>
+          <button class="button button-primary" type="submit">Connect</button>
+        </form>
+        <p id="auth-error" class="inline-error" role="alert"></p>
+      </section>
+
+      <div id="dashboard-content" hidden>
+        <section class="stats-grid" aria-label="Lead finder summary">
+          <article class="stat-card"><div class="stat-label">Queued for AI</div><div class="stat-value" id="stat-queued">—</div><div class="stat-note">Waiting for qualification</div></article>
+          <article class="stat-card"><div class="stat-label">Qualified</div><div class="stat-value" id="stat-qualified">—</div><div class="stat-note">AI analysis saved</div></article>
+          <article class="stat-card"><div class="stat-label">Failed jobs</div><div class="stat-value" id="stat-failed">—</div><div class="stat-note">Require attention</div></article>
+          <article class="stat-card"><div class="stat-label">All discovered</div><div class="stat-value" id="stat-total">—</div><div class="stat-note">Saved lead records</div></article>
+        </section>
+
+        <section class="main-grid">
+          <article class="panel panel-large">
+            <div class="panel-heading">
+              <div><p class="eyebrow">DISCOVERY</p><h2>Search controls</h2><p class="muted">Run a search now without waiting for the next UTC schedule.</p></div>
+              <span id="next-search" class="next-run">Next run · —</span>
+            </div>
+            <div class="schedule-strip">
+              <div><span class="schedule-label">Daily search times</span><strong id="schedule-times">12:00 · 21:00 UTC</strong></div>
+              <div><span class="schedule-label">Latest discovery</span><strong id="last-search">No runs recorded</strong></div>
+            </div>
+            <div class="selection-block">
+              <div class="selection-heading"><strong>Queries</strong><div class="mini-actions"><button id="select-all-queries" type="button">Select up to limit</button><button id="clear-queries" type="button">Clear</button></div></div>
+              <div id="query-list" class="query-list"><span class="muted">Loading configured queries…</span></div><p id="query-limit-note" class="footnote">Choose up to the configured number of queries per run.</p>
+            </div>
+            <div class="selection-block">
+              <div class="selection-heading"><strong>Countries</strong><span class="muted small">Default search markets</span></div>
+              <div id="country-list" class="country-list"></div>
+            </div>
+            <div class="panel-actions"><button id="run-search" class="button button-primary" type="button">Run selected search <span aria-hidden="true">↗</span></button><span id="search-feedback" class="feedback" aria-live="polite"></span></div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-heading"><div><p class="eyebrow">QUALIFICATION</p><h2>AI worker</h2><p class="muted">Batches are processed by the separate scheduler process.</p></div><span id="worker-state" class="pill neutral">—</span></div>
+            <div class="provider-box"><span class="schedule-label">Active provider</span><strong id="provider-model">—</strong><span id="batch-config" class="muted small">—</span></div>
+            <div class="queue-breakdown">
+              <div><span>Queued</span><strong id="queue-queued">—</strong></div>
+              <div><span>Processing</span><strong id="queue-processing">—</strong></div>
+              <div><span>Completed</span><strong id="queue-completed">—</strong></div>
+              <div><span>Failed</span><strong id="queue-failed">—</strong></div>
+            </div>
+            <div class="button-stack">
+              <button id="process-batch" class="button button-primary button-full" type="button">Process one batch now</button>
+              <button id="pause-worker" class="button button-outline button-full" type="button">Pause automatic qualification</button>
+            </div>
+            <p id="worker-feedback" class="feedback" aria-live="polite"></p>
+            <p class="footnote">A manual batch processes up to the configured candidate limit. It does not bypass public-access or date eligibility. Pausing takes effect on the next worker cycle; an in-flight batch is not cancelled.</p>
+          </article>
+        </section>
+
+        <section class="panel section-panel">
+          <div class="panel-heading"><div><p class="eyebrow">RECOVERY</p><h2>Failed qualification jobs</h2><p class="muted">Retry a failed candidate without repeating search or Facebook verification.</p></div><button id="refresh-failed" class="button button-quiet" type="button">Refresh list</button></div>
+          <div class="table-wrap"><table><thead><tr><th>Candidate</th><th>Attempts</th><th>Last error</th><th>Updated</th><th></th></tr></thead><tbody id="failed-jobs"><tr><td colspan="5" class="empty-cell">Connect to load failed jobs.</td></tr></tbody></table></div>
+        </section>
+
+        <section class="panel section-panel">
+          <div class="panel-heading"><div><p class="eyebrow">LEAD PIPELINE</p><h2>Recent leads</h2><p class="muted">Review qualification, buying intent and confidence.</p></div><div class="lead-filters"><input id="lead-search" type="search" placeholder="Search leads…" aria-label="Search leads"><select id="lead-status" aria-label="Filter lead status"><option value="">All statuses</option><option value="PASS">Eligible</option><option value="PENDING">Pending</option><option value="REJECT">Rejected</option></select></div></div>
+          <div class="table-wrap"><table><thead><tr><th>Lead</th><th>Market / query</th><th>Status</th><th>AI score</th><th>Intent</th><th>Date basis</th></tr></thead><tbody id="lead-rows"><tr><td colspan="6" class="empty-cell">Connect to load leads.</td></tr></tbody></table></div>
+          <div class="table-footer"><span id="lead-count" class="muted small">—</span><button id="load-more-leads" class="button button-quiet" type="button">Load more</button></div>
+        </section>
+
+        <section class="panel section-panel">
+          <div class="panel-heading"><div><p class="eyebrow">AUDIT TRAIL</p><h2>Recent activity</h2><p class="muted">Searches, worker controls and recovery events.</p></div><button id="refresh-activity" class="button button-quiet" type="button">Refresh activity</button></div>
+          <div id="activity-list" class="activity-list"><p class="muted">No activity loaded.</p></div>
+        </section>
+
+        <section class="panel section-panel request-panel">
+          <div class="panel-heading"><div><p class="eyebrow">MANUAL OPERATIONS</p><h2>Recent requests</h2><p class="muted">Manual commands wait in the database until the scheduler claims them.</p></div><span id="scheduler-last-seen" class="muted small">Scheduler heartbeat · —</span></div>
+          <div id="request-list" class="request-list"></div>
+        </section>
+      </div>
+    </main>
+    <footer><span>SECOND PAIR EDITORIAL</span><span>Public-post discovery · Human-reviewed outreach</span></footer>
+  </div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="/static/dashboard.js" defer></script>
+</body>
+</html>

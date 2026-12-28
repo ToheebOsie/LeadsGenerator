@@ -1,0 +1,171 @@
+from fastapi.testclient import TestClient
+from types import SimpleNamespace
+
+import leadfinder.app as dashboard
+from leadfinder.db import LeadDB
+
+
+def _settings(tmp_path, token='test-dashboard-token'):
+    return SimpleNamespace(
+        database_path=str(tmp_path / 'dashboard.sqlite3'),
+        dashboard_api_token=token,
+        search_schedule_utc=('12:00', '21:00'),
+        search_countries=('us', 'gb', 'ca', 'au'),
+        search_country='us',
+        search_query_limit=6,
+        scheduler_heartbeat_stale_seconds=60,
+        scheduler_poll_seconds=10,
+        ai_provider='gemini',
+        gemini_model='gemini-test',
+        groq_model='groq-test',
+        ai_batch_size=5,
+        ai_batch_interval_minutes=5,
+    )
+
+
+def test_dashboard_root_serves_operator_ui():
+    client = TestClient(dashboard.app)
+    response = client.get('/')
+    assert response.status_code == 200
+    assert 'Lead discovery, under control.' in response.text
+    assert client.get('/static/dashboard.css').status_code == 200
+    assert client.get('/static/dashboard.js').status_code == 200
+
+
+def test_admin_routes_require_dashboard_token(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard, 'settings', _settings(tmp_path))
+    client = TestClient(dashboard.app)
+
+    assert client.get('/admin/overview').status_code == 401
+    response = client.get('/admin/overview', headers={'X-Admin-Token': 'test-dashboard-token'})
+    assert response.status_code == 200
+    assert response.json()['qualification']['provider'] == 'gemini'
+
+
+def test_manual_search_is_persisted_and_country_query_selection_validated(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard, 'settings', _settings(tmp_path))
+    monkeypatch.setattr(dashboard, '_load_query_templates', lambda: [
+        {'id': 'Q01', 'category': 'direct_editor', 'query': 'site:facebook.com editor'},
+        {'id': 'Q02', 'category': 'beta', 'query': 'site:facebook.com beta reader'},
+    ])
+    client = TestClient(dashboard.app)
+    headers = {'X-Admin-Token': 'test-dashboard-token'}
+
+    invalid = client.post('/admin/search', headers=headers, json={'query_ids': ['NOT_REAL'], 'countries': ['gb']})
+    assert invalid.status_code == 422
+
+    response = client.post('/admin/search', headers=headers, json={'query_ids': ['Q02'], 'countries': ['gb']})
+    assert response.status_code == 200
+    request_id = response.json()['request_id']
+
+    db = LeadDB(str(tmp_path / 'dashboard.sqlite3'))
+    request = db.get_operator_request(request_id)
+    assert request['action'] == 'SEARCH'
+    assert request['payload'] == {'query_ids': ['Q02'], 'countries': ['gb']}
+    assert request['status'] == 'QUEUED'
+
+
+def test_dashboard_pause_resume_and_retry_routes(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard, 'settings', _settings(tmp_path))
+    client = TestClient(dashboard.app)
+    headers = {'X-Admin-Token': 'test-dashboard-token'}
+
+    paused = client.post('/admin/qualification/pause', headers=headers, json={})
+    assert paused.status_code == 200 and paused.json()['paused'] is True
+    resumed = client.post('/admin/qualification/resume', headers=headers, json={})
+    assert resumed.status_code == 200 and resumed.json()['paused'] is False
+
+    db = LeadDB(str(tmp_path / 'dashboard.sqlite3'))
+    assert db.get_operational_setting('qualification_paused') == 'false'
+    assert len(db.list_activity(10)) >= 2
+
+
+def test_dashboard_token_missing_is_a_clear_configuration_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard, 'settings', _settings(tmp_path, token=''))
+    client = TestClient(dashboard.app)
+    response = client.get('/admin/overview', headers={'X-Admin-Token': 'anything'})
+    assert response.status_code == 503
+    assert 'DASHBOARD_API_TOKEN' in response.json()['detail']
+
+
+def test_failed_job_can_be_retried_through_admin_api(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    from leadfinder.models import SearchCandidate, Verification
+
+    monkeypatch.setattr(dashboard, 'settings', _settings(tmp_path))
+    db = LeadDB(str(tmp_path / 'dashboard.sqlite3'))
+    url = 'https://www.facebook.com/posts/dashboard-retry'
+    text = 'I am seeking a paid developmental editor for my novel manuscript.'
+    db.upsert(SearchCandidate(url, title='Retry me'), Verification(
+        'PASS', True, False, False, None, 'eligible', text,
+        date_eligibility_basis='google_search_filter', date_confidence='provisional',
+    ), now=datetime(2026, 12, 28, 10, tzinfo=timezone.utc))
+    assert db.enqueue_qualification(url, text, datetime(2026, 12, 28, 10, tzinfo=timezone.utc))
+    job = db.claim_qualification_batch(1, datetime(2026, 12, 28, 10, tzinfo=timezone.utc))[0]
+    db.fail_qualification_jobs([job['id']], 'provider limit reached', max_attempts=1,
+                               retry_delay_seconds=300, now=datetime(2026, 12, 28, 10, tzinfo=timezone.utc))
+
+    client = TestClient(dashboard.app)
+    headers = {'X-Admin-Token': 'test-dashboard-token'}
+    failed = client.get('/admin/jobs?status=FAILED', headers=headers)
+    assert failed.status_code == 200 and failed.json()['jobs'][0]['id'] == job['id']
+    retried = client.post(f"/admin/jobs/{job['id']}/retry", headers=headers, json={})
+    assert retried.status_code == 200
+    assert db.qualification_queue_status()['queued'] == 1
+
+
+def test_dashboard_overview_reports_scheduler_heartbeat_and_next_search(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    monkeypatch.setattr(dashboard, 'settings', _settings(tmp_path))
+    db = LeadDB(str(tmp_path / 'dashboard.sqlite3'))
+    now = datetime.now(timezone.utc)
+    db.update_process_heartbeat('scheduler', 'scheduler-test', now.isoformat(), {'phase': 'idle'}, now)
+    client = TestClient(dashboard.app)
+    response = client.get('/admin/overview', headers={'X-Admin-Token': 'test-dashboard-token'})
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload['scheduler']['online'] is True
+    assert payload['discovery']['next_search_utc']
+    assert payload['qualification']['queue']['total'] == 0
+
+
+def test_admin_query_catalog_exposes_new_author_lead_searches_beyond_scheduled_defaults(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard, 'settings', _settings(tmp_path))
+    catalog = [
+        {'id': f'Q{i:02d}', 'group': 'core', 'query': f'site:facebook.com core {i}'}
+        for i in range(1, 11)
+    ] + [
+        {'id': f'A{i:02d}', 'group': 'author_pain_points', 'group_label': 'Author pain-point searches',
+         'name': f'Pain point {i}', 'query': f'site:facebook.com pain point {i}'}
+        for i in range(1, 11)
+    ]
+    monkeypatch.setattr(dashboard, '_load_query_templates', lambda: catalog)
+    client = TestClient(dashboard.app)
+    response = client.get('/admin/queries', headers={'X-Admin-Token': 'test-dashboard-token'})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert len(payload['queries']) == 20
+    assert payload['default_query_ids'] == [f'Q{i:02d}' for i in range(1, 7)]
+    assert payload['max_queries_per_run'] == 6
+    assert payload['queries'][-1]['id'] == 'A10'
+
+
+def test_manual_search_can_select_expansion_query_and_enforces_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard, 'settings', _settings(tmp_path))
+    monkeypatch.setattr(dashboard, '_load_query_templates', lambda: [
+        {'id': f'Q{i:02d}', 'query': f'site:facebook.com core {i}'} for i in range(1, 7)
+    ] + [
+        {'id': 'A01', 'query': 'site:facebook.com conflicting beta feedback'}
+    ])
+    client = TestClient(dashboard.app)
+    headers = {'X-Admin-Token': 'test-dashboard-token'}
+
+    accepted = client.post('/admin/search', headers=headers, json={'query_ids': ['A01'], 'countries': ['gb']})
+    assert accepted.status_code == 200
+
+    too_many = client.post('/admin/search', headers=headers, json={
+        'query_ids': ['Q01', 'Q02', 'Q03', 'Q04', 'Q05', 'Q06', 'A01'], 'countries': ['gb']
+    })
+    assert too_many.status_code == 422
+    assert 'At most 6 queries' in too_many.json()['detail']

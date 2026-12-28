@@ -1,0 +1,173 @@
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+import httpx
+
+from leadfinder.db import LeadDB
+from leadfinder.models import SearchCandidate, Verification
+import leadfinder.worker as worker
+
+
+class FakeQualifier:
+    def __init__(self, omit=()):
+        self.calls = []
+        self.omit = set(omit)
+    def qualify_batch(self, candidates):
+        self.calls.append(candidates)
+        return {
+            item['candidate_id']: {
+                'service_match': 'Beta Reading', 'intent': 'explicit_request',
+                'summary': f'Paid beta reading request {item["candidate_id"]}',
+                'score': 82, 'score_breakdown': {'service_fit': 25},
+                'confidence': 0.9, 'evidence': item['post_text'],
+            }
+            for item in candidates if item['candidate_id'] not in self.omit
+        }
+
+
+class FakeNotifier:
+    def __init__(self): self.sent = []
+    def send_lead(self, lead):
+        self.sent.append(lead)
+        return True
+
+
+def _settings(monkeypatch):
+    cfg = SimpleNamespace(
+        ai_provider='groq', groq_api_key='key', gemini_api_key='',
+        ai_batch_size=5, ai_worker_lock_seconds=900, ai_max_attempts=4,
+        ai_retry_base_seconds=300, ai_batch_interval_minutes=5,
+        telegram_bot_token='token', telegram_chat_id='chat', min_lead_score=60,
+    )
+    monkeypatch.setattr(worker, 'settings', cfg)
+
+
+def _seed(db, count=7, now=None):
+    now = now or datetime(2026, 12, 28, 12, tzinfo=timezone.utc)
+    for index in range(count):
+        url = f'https://www.facebook.com/posts/worker-{index}'
+        text = f'Post {index}: seeking a paid beta reader for my new novel.'
+        db.upsert(SearchCandidate(url, title=f'Lead {index}'), Verification(
+            'PASS', True, False, False, None, 'eligible', text,
+            date_eligibility_basis='google_search_filter', date_confidence='provisional',
+        ), now=now)
+        assert db.enqueue_qualification(url, text, now)
+
+
+def test_worker_sends_five_candidates_in_one_request_and_leaves_rest_queued(tmp_path, monkeypatch):
+    _settings(monkeypatch)
+    db = LeadDB(str(tmp_path / 'worker.sqlite3'))
+    now = datetime(2026, 12, 28, 12, tzinfo=timezone.utc)
+    _seed(db, 7, now)
+    qualifier, notifier = FakeQualifier(), FakeNotifier()
+
+    result = worker.process_qualification_batch(db, qualifier, notifier, now)
+
+    assert result['claimed'] == 5
+    assert result['completed'] == 5
+    assert len(qualifier.calls) == 1
+    assert len(qualifier.calls[0]) == 5
+    assert result['notifications_sent'] == 5
+    assert db.qualification_queue_status()['queued'] == 2
+    assert db.qualification_queue_status()['completed'] == 5
+    completed_jobs = db.conn.execute("SELECT post_text FROM qualification_jobs WHERE status='COMPLETED'").fetchall()
+    assert all(row['post_text'] == '' for row in completed_jobs)
+    assert len(notifier.sent) == 5
+
+
+def test_worker_retries_only_candidate_missing_from_partial_batch_result(tmp_path, monkeypatch):
+    _settings(monkeypatch)
+    db = LeadDB(str(tmp_path / 'partial.sqlite3'))
+    now = datetime(2026, 12, 28, 12, tzinfo=timezone.utc)
+    _seed(db, 3, now)
+    jobs = db.claim_qualification_batch(3, now)
+    omitted_id = str(jobs[1]['id'])
+    # Avoid double-claim: return the rows to the queue before using the worker.
+    for job in jobs:
+        db.fail_qualification_jobs([job['id']], 'reset', 5, 1, now)
+    qualifier = FakeQualifier(omit=[omitted_id])
+    result = worker.process_qualification_batch(db, qualifier, FakeNotifier(), now + timedelta(seconds=2))
+    assert result['completed'] == 2
+    assert result['retried'] == 1
+    status = db.qualification_queue_status()
+    assert status['completed'] == 2
+    assert status['queued'] == 1
+
+
+def test_worker_respects_retry_after_on_provider_rate_limit(tmp_path, monkeypatch):
+    _settings(monkeypatch)
+    db = LeadDB(str(tmp_path / '429.sqlite3'))
+    now = datetime(2026, 12, 28, 12, tzinfo=timezone.utc)
+    _seed(db, 2, now)
+
+    class RateLimited:
+        def qualify_batch(self, candidates):
+            response = httpx.Response(429, headers={'retry-after': '900'}, request=httpx.Request('POST', 'https://api.test'))
+            raise httpx.HTTPStatusError('429 Too Many Requests', request=response.request, response=response)
+
+    result = worker.process_qualification_batch(db, RateLimited(), FakeNotifier(), now)
+    assert result['retried'] == 2
+    assert db.qualification_queue_status()['queued'] == 2
+    next_time = datetime.fromisoformat(db.qualification_queue_status()['next_attempt_at'])
+    assert (next_time - now).total_seconds() == 900
+
+
+def test_worker_lock_busy_does_not_claim_jobs(tmp_path, monkeypatch):
+    _settings(monkeypatch)
+    db = LeadDB(str(tmp_path / 'busy.sqlite3'))
+    now = datetime(2026, 12, 28, 12, tzinfo=timezone.utc)
+    _seed(db, 1, now)
+    db.acquire_qualification_worker_lock('other', now, 900)
+    result = worker.process_qualification_batch(db, FakeQualifier(), FakeNotifier(), now)
+    assert result['lock_busy'] is True
+    assert db.qualification_queue_status()['queued'] == 1
+
+
+def test_notification_failure_does_not_reopen_completed_ai_job(tmp_path, monkeypatch):
+    _settings(monkeypatch)
+    db = LeadDB(str(tmp_path / 'notify.sqlite3'))
+    now = datetime(2026, 12, 28, 12, tzinfo=timezone.utc)
+    _seed(db, 1, now)
+
+    class BrokenNotifier:
+        def send_lead(self, lead): raise RuntimeError('Telegram offline')
+
+    result = worker.process_qualification_batch(db, FakeQualifier(), BrokenNotifier(), now)
+    assert result['completed'] == 1
+    assert db.qualification_queue_status()['completed'] == 1
+    assert len(db.list_pending_notifications(60)) == 1
+
+
+def test_automatic_worker_respects_dashboard_pause_but_manual_force_runs(tmp_path, monkeypatch):
+    _settings(monkeypatch)
+    db = LeadDB(str(tmp_path / 'paused.sqlite3'))
+    now = datetime(2026, 12, 28, 12, tzinfo=timezone.utc)
+    _seed(db, 1, now)
+    db.set_operational_setting('qualification_paused', 'true')
+    qualifier = FakeQualifier()
+
+    automatic = worker.process_qualification_batch(db, qualifier, FakeNotifier(), now)
+    manual = worker.process_qualification_batch(db, qualifier, FakeNotifier(), now, force=True)
+
+    assert automatic['paused'] is True
+    assert automatic['claimed'] == 0
+    assert manual['completed'] == 1
+    assert len(qualifier.calls) == 1
+
+
+def test_paused_worker_still_retries_pending_telegram_notifications(tmp_path, monkeypatch):
+    _settings(monkeypatch)
+    db = LeadDB(str(tmp_path / 'paused-notification.sqlite3'))
+    now = datetime(2026, 12, 28, 12, tzinfo=timezone.utc)
+    _seed(db, 1, now)
+    db.save_qualification('https://www.facebook.com/posts/worker-0', {
+        'service_match': 'Beta Reading', 'intent': 'explicit_request', 'summary': 'Paid request',
+        'evidence': 'Post 0', 'score': 82, 'score_breakdown': {}, 'confidence': 0.9,
+    })
+    db.set_operational_setting('qualification_paused', 'true')
+    notifier = FakeNotifier()
+
+    result = worker.process_qualification_batch(db, FakeQualifier(), notifier, now)
+
+    assert result['paused'] is True
+    assert result['notifications_sent'] == 1
+    assert len(notifier.sent) == 1
