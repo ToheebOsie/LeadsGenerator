@@ -143,3 +143,25 @@ def test_v032_database_migrates_additively_and_repeated_initialization_is_safe(t
     assert row['rejection_reason'] == 'Historical decision preserved'
     assert row['notified_at'] == '2026-12-22T01:00:00+00:00'
     assert len(second.list_leads()) == 1
+
+
+def test_db_tracks_telegram_delivery_per_recipient_without_duplicates(tmp_path):
+    db = LeadDB(str(tmp_path / 'telegram-deliveries.sqlite3'))
+    url = 'https://www.facebook.com/post/telegram-ledger'
+    when = datetime(2026, 12, 28, 12, tzinfo=timezone.utc)
+
+    assert db.list_telegram_delivered_recipients(url) == set()
+    db.record_telegram_delivery_failure(url, 'chat-b', 'temporary error', when)
+    assert db.list_telegram_delivered_recipients(url) == set()
+    db.mark_telegram_delivery(url, 'chat-a', when)
+    assert db.list_telegram_delivered_recipients(url) == {'chat-a'}
+    db.mark_telegram_delivery(url, 'chat-b', when)
+    assert db.list_telegram_delivered_recipients(url) == {'chat-a', 'chat-b'}
+
+    row = db.conn.execute(
+        'SELECT attempts,delivered_at,last_error FROM telegram_deliveries WHERE post_url=? AND chat_id=?',
+        (url, 'chat-b'),
+    ).fetchone()
+    assert row['attempts'] == 2
+    assert row['delivered_at'] is not None
+    assert row['last_error'] is None

@@ -1,8 +1,8 @@
-# Second Pair Editorial Lead Finder — v0.3.6
+# Second Pair Editorial Lead Finder — v0.3.7
 
 A conservative, public-post-only lead discovery application. It discovers potentially relevant public Facebook posts through Google search, verifies public accessibility, applies date eligibility, and queues eligible posts for controlled AI qualification. It does not contact Facebook users.
 
-## v0.3.6 operating model
+## v0.3.7 operating model
 
 - **Discovery schedule:** runs the first `SEARCH_QUERY_LIMIT` configured search templates across the configured countries at **12:00 UTC** and **21:00 UTC** every day. The dashboard exposes the full query catalogue for manual selection.
 - **Persistent qualification queue:** every candidate must pass public-access verification and date eligibility before it can be queued. Post text and job state are stored in SQLite.
@@ -181,7 +181,7 @@ AI_BATCH_SIZE=5
 AI_BATCH_INTERVAL_MINUTES=5
 ```
 
-Add `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` only when Telegram notifications are enabled. If using Groq instead, set `AI_PROVIDER=groq`, `GROQ_API_KEY` and `GROQ_MODEL`; do not put both providers' secrets in source control. Railway injects `PORT` automatically; do not hardcode it.
+For Telegram notifications, set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_IDS` to a comma-separated list of recipient chat IDs (for example, `123456789,987654321`). The legacy `TELEGRAM_CHAT_ID` variable remains supported and also accepts comma-separated IDs when `TELEGRAM_CHAT_IDS` is unset. If using Groq instead, set `AI_PROVIDER=groq`, `GROQ_API_KEY` and `GROQ_MODEL`; do not put both providers' secrets in source control. Railway injects `PORT` automatically; do not hardcode it.
 
 Generate the dashboard token locally with:
 
@@ -195,7 +195,7 @@ The Railway launcher refuses to start if the dashboard token is missing/short or
 
 After deployment:
 
-- Visit `/health` and confirm the response reports version `0.3.6`.
+- Visit `/health` and confirm the response reports version `0.3.7`.
 - Open `/` and enter the dashboard token.
 - Confirm the scheduler status changes to **online** after its first heartbeat (normally within one scheduler polling interval).
 - Confirm the SQLite path points to `/app/data/leads.sqlite3` and the volume is mounted at `/app/data`.

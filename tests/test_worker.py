@@ -171,3 +171,57 @@ def test_paused_worker_still_retries_pending_telegram_notifications(tmp_path, mo
     assert result['paused'] is True
     assert result['notifications_sent'] == 1
     assert len(notifier.sent) == 1
+
+
+class MultiRecipientNotifier:
+    def __init__(self, fail=()):
+        self.fail = set(fail)
+        self.attempts = []
+
+    def send_lead_to(self, chat_id, lead):
+        self.attempts.append(chat_id)
+        if chat_id in self.fail:
+            raise RuntimeError(f'temporary failure for {chat_id}')
+        return True
+
+
+def test_multi_recipient_delivery_retries_only_failed_recipient(tmp_path, monkeypatch):
+    _settings(monkeypatch)
+    worker.settings.telegram_chat_ids = ('chat-a', 'chat-b', 'chat-c')
+    db = LeadDB(str(tmp_path / 'multi-recipient.sqlite3'))
+    now = datetime(2026, 12, 28, 12, tzinfo=timezone.utc)
+    _seed(db, 1, now)
+
+    first_notifier = MultiRecipientNotifier(fail=('chat-b',))
+    first = worker.process_qualification_batch(db, FakeQualifier(), first_notifier, now)
+
+    url = 'https://www.facebook.com/posts/worker-0'
+    assert first['completed'] == 1
+    assert first['notifications_sent'] == 0  # not complete until every recipient succeeds
+    assert first_notifier.attempts == ['chat-a', 'chat-b', 'chat-c']
+    assert db.get_lead(url)['notified_at'] is None
+    assert db.list_telegram_delivered_recipients(url) == {'chat-a', 'chat-c'}
+    failed = db.conn.execute(
+        'SELECT attempts,last_error FROM telegram_deliveries WHERE post_url=? AND chat_id=?',
+        (url, 'chat-b'),
+    ).fetchone()
+    assert failed['attempts'] == 1
+    assert 'temporary failure' in failed['last_error']
+
+    second_notifier = MultiRecipientNotifier()
+    second = worker.process_qualification_batch(
+        db, FakeQualifier(), second_notifier, now + timedelta(minutes=5)
+    )
+
+    assert second['claimed'] == 0
+    assert second['notifications_sent'] == 1
+    assert second_notifier.attempts == ['chat-b']
+    assert db.get_lead(url)['notified_at'] is not None
+    assert db.list_telegram_delivered_recipients(url) == {'chat-a', 'chat-b', 'chat-c'}
+    retried = db.conn.execute(
+        'SELECT attempts,delivered_at,last_error FROM telegram_deliveries WHERE post_url=? AND chat_id=?',
+        (url, 'chat-b'),
+    ).fetchone()
+    assert retried['attempts'] == 2
+    assert retried['delivered_at'] is not None
+    assert retried['last_error'] is None

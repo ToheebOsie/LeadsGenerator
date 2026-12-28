@@ -45,31 +45,82 @@ def _retry_after_seconds(error):
     return None
 
 
+def _configured_telegram_chat_ids():
+    configured = getattr(settings, 'telegram_chat_ids', ())
+    if configured:
+        from .telegram import normalize_chat_ids
+        return normalize_chat_ids(configured)
+    # Preserve tests and older integrations that supply only telegram_chat_id.
+    from .telegram import normalize_chat_ids
+    return normalize_chat_ids(getattr(settings, 'telegram_chat_id', ''))
+
+
+def _telegram_failure_summary(error):
+    detail = f'{type(error).__name__}: {error}'
+    token = getattr(settings, 'telegram_bot_token', '')
+    if token:
+        detail = detail.replace(token, '[redacted]')
+    return detail[:1000]
+
+
 def _notify_pending(db, notifier, now):
     sent = 0
-    if not settings.telegram_bot_token or not settings.telegram_chat_id:
+    chat_ids = _configured_telegram_chat_ids()
+    if not settings.telegram_bot_token or not chat_ids:
         return sent
+    supports_recipient_delivery = callable(getattr(notifier, 'send_lead_to', None))
+
     for lead in db.list_pending_notifications(settings.min_lead_score):
-        try:
-            payload = {
-                'url': lead['post_url'],
-                'score': lead['lead_score'],
-                'service_match': lead['service_match'],
-                'intent': lead['intent'],
-                'summary': lead['summary'],
-                'age_days': _age_days(now, lead['post_date']),
-                'date_confidence': lead.get('date_confidence'),
-                'date_eligibility_basis': lead.get('date_eligibility_basis'),
-                'search_date_filter_start': lead.get('search_date_filter_start'),
-                'search_date_filter_end': lead.get('search_date_filter_end'),
-            }
-            if notifier.send_lead(payload):
+        payload = {
+            'url': lead['post_url'],
+            'score': lead['lead_score'],
+            'service_match': lead['service_match'],
+            'intent': lead['intent'],
+            'summary': lead['summary'],
+            'age_days': _age_days(now, lead['post_date']),
+            'date_confidence': lead.get('date_confidence'),
+            'date_eligibility_basis': lead.get('date_eligibility_basis'),
+            'search_date_filter_start': lead.get('search_date_filter_start'),
+            'search_date_filter_end': lead.get('search_date_filter_end'),
+        }
+
+        if supports_recipient_delivery and hasattr(db, 'list_telegram_delivered_recipients'):
+            delivered = db.list_telegram_delivered_recipients(lead['post_url'])
+            for chat_id in chat_ids:
+                if chat_id in delivered:
+                    continue
+                try:
+                    if notifier.send_lead_to(chat_id, payload):
+                        db.mark_telegram_delivery(lead['post_url'], chat_id, now)
+                        delivered.add(chat_id)
+                    else:
+                        db.record_telegram_delivery_failure(
+                            lead['post_url'], chat_id, 'Telegram sender returned false', now
+                        )
+                except Exception as exc:
+                    db.record_telegram_delivery_failure(
+                        lead['post_url'], chat_id, _telegram_failure_summary(exc), now
+                    )
+                    # Keep trying other recipients; only this recipient is retried later.
+                    logger.warning(
+                        'Telegram notification failed for lead %s and configured recipient (%s)',
+                        lead['post_url'], type(exc).__name__,
+                    )
+            if all(chat_id in delivered for chat_id in chat_ids):
                 db.mark_notified(lead['post_url'], now)
                 sent += 1
-        except Exception:
-            # Qualification remains complete. Notification is retried on a later
-            # worker tick because notified_at remains NULL.
-            logger.exception('Telegram notification failed for %s', lead['post_url'])
+        else:
+            # Compatibility path for injected notifiers that implement the old
+            # send_lead(lead) interface rather than per-recipient delivery.
+            try:
+                if notifier.send_lead(payload):
+                    db.mark_notified(lead['post_url'], now)
+                    sent += 1
+            except Exception as exc:
+                logger.warning(
+                    'Telegram notification failed for lead %s (%s)',
+                    lead['post_url'], type(exc).__name__,
+                )
     return sent
 
 
@@ -82,7 +133,7 @@ def process_qualification_batch(db=None, qualifier=None, notifier=None, now=None
     current = now or datetime.now(timezone.utc)
     owns_database = db is None
     database = db or LeadDB(settings.database_path)
-    telegram = notifier or TelegramNotifier(settings.telegram_bot_token, settings.telegram_chat_id)
+    telegram = notifier or TelegramNotifier(settings.telegram_bot_token, _configured_telegram_chat_ids())
     if not force and hasattr(database, 'get_operational_setting') and database.get_operational_setting('qualification_paused', 'false') == 'true':
         try:
             sent = _notify_pending(database, telegram, current)

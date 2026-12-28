@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.3.7 — Multi-recipient Telegram notifications
+- Added `TELEGRAM_CHAT_IDS` for comma-separated Telegram recipients, with trimming and duplicate removal.
+- Preserved `TELEGRAM_CHAT_ID` compatibility; it is used when the plural variable is unset and can also contain comma-separated IDs.
+- Sends each lead to recipients independently so one failed delivery does not block the others.
+- Added a persistent per-recipient delivery ledger so successful recipients are not sent duplicate notifications when another recipient fails; failed recipients are retried on later worker cycles.
+- Updated environment examples and Railway deployment documentation.
+
 ## v0.3.6 — Author pain-point search expansion
 - Added 10 focused author pain-point searches (A01–A10) as a separate dashboard category without replacing the existing Q01–Q10 buying-intent searches.
 - Exposed the complete query catalogue in the dashboard while preserving the current scheduled default (first `SEARCH_QUERY_LIMIT` queries).

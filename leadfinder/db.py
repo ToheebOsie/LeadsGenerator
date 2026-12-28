@@ -133,6 +133,17 @@ CREATE TABLE IF NOT EXISTS operational_settings(
  value TEXT NOT NULL,
  updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS telegram_deliveries(
+ post_url TEXT NOT NULL,
+ chat_id TEXT NOT NULL,
+ delivered_at TEXT,
+ attempts INTEGER NOT NULL DEFAULT 0,
+ last_error TEXT,
+ updated_at TEXT NOT NULL,
+ PRIMARY KEY(post_url,chat_id)
+);
+CREATE INDEX IF NOT EXISTS idx_telegram_deliveries_post ON telegram_deliveries(post_url);
 """
 
 
@@ -280,6 +291,35 @@ class LeadDB:
         self.conn.execute(
             "UPDATE leads SET notified_at=? WHERE post_url=?",
             ((when or datetime.now(timezone.utc)).isoformat(), url),
+        )
+        self.conn.commit()
+
+    def list_telegram_delivered_recipients(self, url):
+        rows = self.conn.execute(
+            "SELECT chat_id FROM telegram_deliveries WHERE post_url=? AND delivered_at IS NOT NULL",
+            (url,),
+        ).fetchall()
+        return {row['chat_id'] for row in rows}
+
+    def mark_telegram_delivery(self, url, chat_id, when=None):
+        current = _as_utc(when or datetime.now(timezone.utc)).isoformat()
+        self.conn.execute(
+            """INSERT INTO telegram_deliveries(post_url,chat_id,delivered_at,attempts,last_error,updated_at)
+               VALUES(?,?,?,1,NULL,?)
+               ON CONFLICT(post_url,chat_id) DO UPDATE SET delivered_at=excluded.delivered_at,
+               attempts=telegram_deliveries.attempts+1,last_error=NULL,updated_at=excluded.updated_at""",
+            (url, str(chat_id), current, current),
+        )
+        self.conn.commit()
+
+    def record_telegram_delivery_failure(self, url, chat_id, error, when=None):
+        current = _as_utc(when or datetime.now(timezone.utc)).isoformat()
+        self.conn.execute(
+            """INSERT INTO telegram_deliveries(post_url,chat_id,delivered_at,attempts,last_error,updated_at)
+               VALUES(?,?,NULL,1,?,?)
+               ON CONFLICT(post_url,chat_id) DO UPDATE SET attempts=telegram_deliveries.attempts+1,
+               last_error=excluded.last_error,updated_at=excluded.updated_at""",
+            (url, str(chat_id), str(error)[:1000], current),
         )
         self.conn.commit()
 

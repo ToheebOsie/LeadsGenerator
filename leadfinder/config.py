@@ -15,6 +15,14 @@ def _countries():
     return tuple(dict.fromkeys(values))
 
 
+def _telegram_chat_ids():
+    """Read plural chat IDs, falling back to the legacy singular variable."""
+    raw = os.getenv('TELEGRAM_CHAT_IDS', '').strip()
+    if not raw:
+        raw = os.getenv('TELEGRAM_CHAT_ID', '').strip()
+    return tuple(dict.fromkeys(item.strip() for item in raw.split(',') if item.strip()))
+
+
 def _search_schedule():
     raw = os.getenv('SEARCH_SCHEDULE_UTC', '12:00,21:00')
     values = tuple(item.strip() for item in raw.split(',') if item.strip())
@@ -45,7 +53,10 @@ class Settings:
     gemini_api_key: str = os.getenv('GEMINI_API_KEY', '')
     gemini_model: str = os.getenv('GEMINI_MODEL', 'gemini-3.5-flash-lite')
     telegram_bot_token: str = os.getenv('TELEGRAM_BOT_TOKEN', '')
+    # TELEGRAM_CHAT_ID is retained for backwards compatibility. Both settings
+    # accept comma-separated IDs; TELEGRAM_CHAT_IDS takes precedence.
     telegram_chat_id: str = os.getenv('TELEGRAM_CHAT_ID', '')
+    telegram_chat_ids: tuple = _telegram_chat_ids()
     database_path: str = os.getenv('DATABASE_PATH', './data/leads.sqlite3')
     max_post_age_days: int = int(os.getenv('MAX_POST_AGE_DAYS', '30'))
     min_lead_score: int = int(os.getenv('MIN_LEAD_SCORE', '60'))
