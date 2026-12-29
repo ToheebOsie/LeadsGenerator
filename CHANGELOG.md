@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.3.8 — Newest-first paginated lead table
+- Sorted recent leads by first discovery timestamp (`first_seen_at`) descending, with lead ID as a stable tie-breaker; rechecks do not change the original discovery time.
+- Added an explicit discovery timestamp to every lead row, rendered in the dashboard viewer's local timezone.
+- Replaced the growing Load more list with Previous/Next pagination at exactly 25 leads per page.
+- Added filtered result counts and page metadata to the admin leads API; search and status filters reset pagination to page one.
+- Added tests for newest-first ordering, discovery timestamp exposure, page boundaries and filtered totals.
+
 ## v0.3.7 — Multi-recipient Telegram notifications
 - Added `TELEGRAM_CHAT_IDS` for comma-separated Telegram recipients, with trimming and duplicate removal.
 - Preserved `TELEGRAM_CHAT_ID` compatibility; it is used when the plural variable is unset and can also contain comma-separated IDs.

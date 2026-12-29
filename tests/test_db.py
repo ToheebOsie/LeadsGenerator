@@ -165,3 +165,38 @@ def test_db_tracks_telegram_delivery_per_recipient_without_duplicates(tmp_path):
     assert row['attempts'] == 2
     assert row['delivered_at'] is not None
     assert row['last_error'] is None
+
+
+def test_admin_leads_are_ordered_by_original_discovery_time_and_count_filters(tmp_path):
+    from datetime import timedelta
+
+    db = LeadDB(str(tmp_path / 'admin-lead-order.sqlite3'))
+    base = datetime(2026, 12, 29, 8, tzinfo=timezone.utc)
+    for index, status in enumerate(('PASS', 'REJECT', 'PASS')):
+        url = f'https://www.facebook.com/post/discovery-order-{index}'
+        candidate = SearchCandidate(url, title=f'Discovery {index}', source_country='gb')
+        verification = Verification(
+            status, status == 'PASS', False, False, None, 'test status', f'Post text {index}'
+        )
+        db.upsert(candidate, verification, now=base + timedelta(minutes=index * 10))
+
+    first_page = db.list_admin_leads(limit=2, offset=0)
+    second_page = db.list_admin_leads(limit=2, offset=2)
+
+    assert [row['title'] for row in first_page] == ['Discovery 2', 'Discovery 1']
+    assert [row['title'] for row in second_page] == ['Discovery 0']
+    assert first_page[0]['discovered_at'] == '2026-12-29T08:20:00+00:00'
+
+    # Seeing an already-known post again updates its check time, not its discovery time.
+    db.upsert(
+        SearchCandidate('https://www.facebook.com/post/discovery-order-0', title='Discovery 0 revisited'),
+        Verification('PASS', True, False, False, None, 'rechecked', 'Post text 0'),
+        now=base + timedelta(days=1),
+    )
+    refreshed_oldest = next(
+        row for row in db.list_admin_leads(limit=3)
+        if row['post_url'].endswith('discovery-order-0')
+    )
+    assert refreshed_oldest['discovered_at'] == '2026-12-29T08:00:00+00:00'
+    assert db.count_admin_leads() == 3
+    assert db.count_admin_leads(status='PASS') == 2

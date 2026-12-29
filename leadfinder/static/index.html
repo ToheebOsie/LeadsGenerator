@@ -16,7 +16,7 @@
       </a>
       <div class="topbar-right">
         <span id="scheduler-pill" class="pill neutral"><i></i> Scheduler unknown</span>
-        <span id="version" class="version">v0.3.7</span>
+        <span id="version" class="version">v0.3.8</span>
         <button id="refresh-button" class="button button-quiet" type="button">Refresh</button>
       </div>
     </header>
@@ -96,9 +96,9 @@
         </section>
 
         <section class="panel section-panel">
-          <div class="panel-heading"><div><p class="eyebrow">LEAD PIPELINE</p><h2>Recent leads</h2><p class="muted">Review qualification, buying intent and confidence.</p></div><div class="lead-filters"><input id="lead-search" type="search" placeholder="Search leads…" aria-label="Search leads"><select id="lead-status" aria-label="Filter lead status"><option value="">All statuses</option><option value="PASS">Eligible</option><option value="PENDING">Pending</option><option value="REJECT">Rejected</option></select></div></div>
-          <div class="table-wrap"><table><thead><tr><th>Lead</th><th>Market / query</th><th>Status</th><th>AI score</th><th>Intent</th><th>Date basis</th></tr></thead><tbody id="lead-rows"><tr><td colspan="6" class="empty-cell">Connect to load leads.</td></tr></tbody></table></div>
-          <div class="table-footer"><span id="lead-count" class="muted small">—</span><button id="load-more-leads" class="button button-quiet" type="button">Load more</button></div>
+          <div class="panel-heading"><div><p class="eyebrow">LEAD PIPELINE</p><h2>Recent leads</h2><p class="muted">Newest discoveries first · timestamps shown in your local timezone.</p></div><div class="lead-filters"><input id="lead-search" type="search" placeholder="Search leads…" aria-label="Search leads"><select id="lead-status" aria-label="Filter lead status"><option value="">All statuses</option><option value="PASS">Eligible</option><option value="PENDING">Pending</option><option value="REJECT">Rejected</option></select></div></div>
+          <div class="table-wrap"><table><thead><tr><th>Lead</th><th>Discovered</th><th>Market / query</th><th>Status</th><th>AI score</th><th>Intent</th><th>Date basis</th></tr></thead><tbody id="lead-rows"><tr><td colspan="7" class="empty-cell">Connect to load leads.</td></tr></tbody></table></div>
+          <div class="table-footer lead-pagination"><div class="lead-pagination-summary"><span id="lead-count" class="muted small">—</span><span id="lead-page-info" class="muted small">Page —</span></div><div class="pagination-controls"><button id="lead-prev" class="button button-quiet" type="button" disabled>Previous</button><button id="lead-next" class="button button-quiet" type="button" disabled>Next</button></div></div>
         </section>
 
         <section class="panel section-panel">

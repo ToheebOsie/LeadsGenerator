@@ -169,3 +169,51 @@ def test_manual_search_can_select_expansion_query_and_enforces_limit(tmp_path, m
     })
     assert too_many.status_code == 422
     assert 'At most 6 queries' in too_many.json()['detail']
+
+
+def test_admin_leads_api_returns_newest_first_25_row_pages_and_filtered_totals(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from leadfinder.models import SearchCandidate, Verification
+
+    monkeypatch.setattr(dashboard, 'settings', _settings(tmp_path))
+    db = LeadDB(str(tmp_path / 'dashboard.sqlite3'))
+    base = datetime(2026, 12, 29, 8, tzinfo=timezone.utc)
+    for index in range(27):
+        url = f'https://www.facebook.com/posts/page-{index:02d}'
+        db.upsert(
+            SearchCandidate(url, title=f'Lead {index:02d}', source_country='gb'),
+            Verification('PASS', True, False, False, None, 'eligible', f'Public text {index}'),
+            now=base + timedelta(minutes=index),
+        )
+
+    client = TestClient(dashboard.app)
+    headers = {'X-Admin-Token': 'test-dashboard-token'}
+    first = client.get('/admin/leads?limit=25&offset=0', headers=headers)
+    assert first.status_code == 200
+    first_payload = first.json()
+    assert first_payload['total'] == 27
+    assert first_payload['limit'] == 25
+    assert first_payload['offset'] == 0
+    assert len(first_payload['leads']) == 25
+    assert first_payload['leads'][0]['title'] == 'Lead 26'
+    assert first_payload['leads'][-1]['title'] == 'Lead 02'
+    assert first_payload['leads'][0]['discovered_at'] == '2026-12-29T08:26:00+00:00'
+
+    second = client.get('/admin/leads?limit=25&offset=25', headers=headers)
+    assert second.status_code == 200
+    assert second.json()['total'] == 27
+    assert [lead['title'] for lead in second.json()['leads']] == ['Lead 01', 'Lead 00']
+
+    filtered = client.get('/admin/leads?status=PASS&q=Lead%2001', headers=headers)
+    assert filtered.status_code == 200
+    assert filtered.json()['total'] == 1
+    assert [lead['title'] for lead in filtered.json()['leads']] == ['Lead 01']
+
+
+def test_admin_leads_api_caps_page_size_at_25(tmp_path, monkeypatch):
+    monkeypatch.setattr(dashboard, 'settings', _settings(tmp_path))
+    client = TestClient(dashboard.app)
+    headers = {'X-Admin-Token': 'test-dashboard-token'}
+
+    response = client.get('/admin/leads?limit=30', headers=headers)
+    assert response.status_code == 422

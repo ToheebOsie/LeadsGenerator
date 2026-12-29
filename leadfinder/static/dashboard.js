@@ -1,6 +1,6 @@
 (() => {
   const $ = (id) => document.getElementById(id);
-  const state = { token: sessionStorage.getItem('sp_dashboard_token') || '', offset: 0, leadsLoaded: 0, refreshTimer: null, maxQueriesPerRun: 6, queryLabels: {} };
+  const state = { token: sessionStorage.getItem('sp_dashboard_token') || '', leadPage: 1, leadPageSize: 25, leadsLoaded: 0, leadTotal: 0, leadsRequestId: 0, refreshTimer: null, maxQueriesPerRun: 6, queryLabels: {} };
   const api = async (path, options = {}) => {
     const headers = { 'Content-Type': 'application/json', 'X-Admin-Token': state.token, ...(options.headers || {}) };
     const response = await fetch(path, { ...options, headers });
@@ -13,6 +13,11 @@
     if (!value) return '—';
     const date = new Date(value);
     return Number.isNaN(date.getTime()) ? esc(value) : date.toLocaleString([], { dateStyle:'medium', timeStyle:'short' });
+  };
+  const dtFull = (value) => {
+    if (!value) return '—';
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? esc(value) : date.toLocaleString([], { dateStyle:'medium', timeStyle:'medium' });
   };
   const dtUTC = (value) => {
     if (!value) return '—';
@@ -75,19 +80,27 @@
     $('failed-jobs').innerHTML = data.jobs.length ? data.jobs.map((job) => `<tr><td><a class="lead-title" target="_blank" rel="noopener" href="${esc(job.post_url)}">${esc(job.title || job.post_url)}</a><span class="lead-sub">${esc(job.post_url)}</span></td><td>${esc(job.attempt_count)}</td><td title="${esc(job.last_error)}">${esc((job.last_error || '—').slice(0,180))}</td><td>${dt(job.updated_at)}</td><td><button class="button button-outline retry-job" data-id="${esc(job.id)}">Retry</button></td></tr>`).join('') : '<tr><td colspan="5" class="empty-cell">No failed jobs. Nothing needs recovery.</td></tr>';
   };
   const loadLeads = async (reset = false) => {
-    if (reset) { state.offset = 0; state.leadsLoaded = 0; $('lead-rows').innerHTML = ''; }
-    const query = new URLSearchParams({ limit:'30', offset:String(state.offset) });
+    if (reset) state.leadPage = 1;
+    const requestId = ++state.leadsRequestId;
+    const offset = (state.leadPage - 1) * state.leadPageSize;
+    const query = new URLSearchParams({ limit:String(state.leadPageSize), offset:String(offset) });
     const status = $('lead-status').value;
     const search = $('lead-search').value.trim();
     if (status) query.set('status', status);
     if (search) query.set('q', search);
     const data = await api(`/admin/leads?${query}`);
-    const html = data.leads.map((lead) => `<tr><td><a class="lead-title" target="_blank" rel="noopener" href="${esc(lead.post_url)}">${esc(lead.title || lead.post_url)}</a><span class="lead-sub">${esc(lead.post_url)}</span></td><td>${esc((lead.source_country || '—').toUpperCase())} / ${esc(lead.query_id ? `${lead.query_id} · ${state.queryLabels[lead.query_id] || 'Search'}` : '—')}</td><td><span class="status-tag status-${esc(lead.status)}">${esc(lead.status)}</span></td><td>${lead.lead_score == null ? '—' : `<strong>${esc(lead.lead_score)}</strong>`}</td><td>${esc(lead.intent || '—')}</td><td>${esc(lead.date_confidence || lead.date_eligibility_basis || '—')}</td></tr>`).join('');
-    if (reset) $('lead-rows').innerHTML = html || '<tr><td colspan="6" class="empty-cell">No matching leads.</td></tr>';
-    else if (html) $('lead-rows').insertAdjacentHTML('beforeend', html);
-    state.offset += data.leads.length; state.leadsLoaded += data.leads.length;
-    $('lead-count').textContent = `${state.leadsLoaded} leads loaded`;
-    $('load-more-leads').disabled = data.leads.length < 30;
+    if (requestId !== state.leadsRequestId) return;
+    const html = data.leads.map((lead) => `<tr><td><a class="lead-title" target="_blank" rel="noopener" href="${esc(lead.post_url)}">${esc(lead.title || lead.post_url)}</a><span class="lead-sub">${esc(lead.post_url)}</span></td><td><time datetime="${esc(lead.discovered_at || lead.first_seen_at || '')}">${dtFull(lead.discovered_at || lead.first_seen_at)}</time></td><td>${esc((lead.source_country || '—').toUpperCase())} / ${esc(lead.query_id ? `${lead.query_id} · ${state.queryLabels[lead.query_id] || 'Search'}` : '—')}</td><td><span class="status-tag status-${esc(lead.status)}">${esc(lead.status)}</span></td><td>${lead.lead_score == null ? '—' : `<strong>${esc(lead.lead_score)}</strong>`}</td><td>${esc(lead.intent || '—')}</td><td>${esc(lead.date_confidence || lead.date_eligibility_basis || '—')}</td></tr>`).join('');
+    $('lead-rows').innerHTML = html || '<tr><td colspan="7" class="empty-cell">No matching leads.</td></tr>';
+    state.leadsLoaded = data.leads.length;
+    state.leadTotal = Number(data.total ?? data.leads.length);
+    const pageCount = Math.max(1, Math.ceil(state.leadTotal / state.leadPageSize));
+    const first = state.leadTotal === 0 ? 0 : offset + 1;
+    const last = Math.min(offset + data.leads.length, state.leadTotal);
+    $('lead-count').textContent = `Showing ${first.toLocaleString()}–${last.toLocaleString()} of ${state.leadTotal.toLocaleString()} leads`;
+    $('lead-page-info').textContent = `Page ${state.leadPage} of ${pageCount}`;
+    $('lead-prev').disabled = state.leadPage <= 1;
+    $('lead-next').disabled = state.leadPage >= pageCount || data.leads.length === 0;
   };
   const loadActivity = async () => {
     const data = await api('/admin/activity?limit=35');
@@ -166,7 +179,8 @@
   $('lead-status').addEventListener('change', () => loadLeads(true));
   let searchDebounce;
   $('lead-search').addEventListener('input', () => { clearTimeout(searchDebounce); searchDebounce = setTimeout(() => loadLeads(true), 350); });
-  $('load-more-leads').addEventListener('click', () => loadLeads(false));
+  $('lead-prev').addEventListener('click', () => { if (state.leadPage > 1) { state.leadPage -= 1; loadLeads(); } });
+  $('lead-next').addEventListener('click', () => { if (state.leadPage * state.leadPageSize < state.leadTotal) { state.leadPage += 1; loadLeads(); } });
 
   if (state.token) connect(state.token);
 })();

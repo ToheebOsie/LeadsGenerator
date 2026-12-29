@@ -41,7 +41,10 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS leads(
  search_executed_at TEXT,
  search_provider TEXT,
  search_result_date TEXT
-);"""
+);
+CREATE INDEX IF NOT EXISTS idx_leads_first_seen_desc
+ ON leads(first_seen_at DESC,id DESC);
+"""
 
 QUEUE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS qualification_jobs(
@@ -774,7 +777,8 @@ class LeadDB:
         self.conn.commit()
         return True
 
-    def list_admin_leads(self, limit=50, offset=0, status=None, min_score=None, search=None):
+    @staticmethod
+    def _admin_lead_filters(status=None, min_score=None, search=None):
         clauses, params = [], []
         if status and status.upper() in {'PASS', 'PENDING', 'REJECT'}:
             clauses.append('status=?')
@@ -787,12 +791,22 @@ class LeadDB:
             clauses.append('(post_url LIKE ? OR title LIKE ? OR snippet LIKE ? OR summary LIKE ? OR service_match LIKE ?)')
             params.extend([pattern] * 5)
         where = (' WHERE ' + ' AND '.join(clauses)) if clauses else ''
-        params.extend([max(1, min(int(limit), 100)), max(0, int(offset))])
+        return where, params
+
+    def count_admin_leads(self, status=None, min_score=None, search=None):
+        where, params = self._admin_lead_filters(status, min_score, search)
+        row = self.conn.execute(f'SELECT COUNT(*) AS total FROM leads{where}', params).fetchone()
+        return int(row['total'])
+
+    def list_admin_leads(self, limit=25, offset=0, status=None, min_score=None, search=None):
+        where, params = self._admin_lead_filters(status, min_score, search)
+        params.extend([max(1, min(int(limit), 25)), max(0, int(offset))])
         rows = self.conn.execute(
             f"""SELECT id,post_url,title,snippet,query_id,source_country,post_date,post_age_days,
                        status,service_match,intent,summary,evidence,lead_score,confidence,
-                       date_confidence,date_eligibility_basis,notified_at,first_seen_at,last_checked_at
-                FROM leads{where} ORDER BY first_seen_at DESC LIMIT ? OFFSET ?""", params
+                       date_confidence,date_eligibility_basis,notified_at,first_seen_at,
+                       first_seen_at AS discovered_at,last_checked_at
+                FROM leads{where} ORDER BY first_seen_at DESC,id DESC LIMIT ? OFFSET ?""", params
         ).fetchall()
         return [dict(row) for row in rows]
 

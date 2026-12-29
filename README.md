@@ -1,8 +1,8 @@
-# Second Pair Editorial Lead Finder — v0.3.7
+# Second Pair Editorial Lead Finder — v0.3.8
 
 A conservative, public-post-only lead discovery application. It discovers potentially relevant public Facebook posts through Google search, verifies public accessibility, applies date eligibility, and queues eligible posts for controlled AI qualification. It does not contact Facebook users.
 
-## v0.3.7 operating model
+## v0.3.8 operating model
 
 - **Discovery schedule:** runs the first `SEARCH_QUERY_LIMIT` configured search templates across the configured countries at **12:00 UTC** and **21:00 UTC** every day. The dashboard exposes the full query catalogue for manual selection.
 - **Persistent qualification queue:** every candidate must pass public-access verification and date eligibility before it can be queued. Post text and job state are stored in SQLite.
@@ -195,7 +195,7 @@ The Railway launcher refuses to start if the dashboard token is missing/short or
 
 After deployment:
 
-- Visit `/health` and confirm the response reports version `0.3.7`.
+- Visit `/health` and confirm the response reports version `0.3.8`.
 - Open `/` and enter the dashboard token.
 - Confirm the scheduler status changes to **online** after its first heartbeat (normally within one scheduler polling interval).
 - Confirm the SQLite path points to `/app/data/leads.sqlite3` and the volume is mounted at `/app/data`.
@@ -215,7 +215,7 @@ Important API routes (all `/admin/*` routes require `X-Admin-Token`):
 - `POST /admin/queue/process` — queue one manual qualification batch
 - `POST /admin/qualification/pause` and `/resume` — pause/resume automatic qualification
 - `GET /admin/jobs?status=FAILED` and `POST /admin/jobs/{id}/retry` — inspect and retry failed jobs
-- `GET /admin/leads`, `GET /admin/activity`, `GET /admin/runs` — monitoring data
+- `GET /admin/leads`, `GET /admin/activity`, `GET /admin/runs` — monitoring data. The leads endpoint returns newest-first records, discovery timestamps, and filtered totals; the dashboard requests 25 leads per page.
 - `GET /docs` — API documentation
 
 ## Database and recovery behaviour
@@ -251,6 +251,9 @@ The automated suite mocks external HTTP providers. It does not make live Serper,
 
 ## Version history
 
+- **v0.3.8** — Sorts the recent-leads table by original discovery time, displays local discovery timestamps and adds 25-lead server-side pagination with filtered totals.
+- **v0.3.7** — Adds multiple Telegram notification recipients with per-recipient delivery tracking.
+- **v0.3.6** — Adds 10 author pain-point searches as a separate query group.
 - **v0.3.5** — Adds a responsive, token-protected operator dashboard; persistent manual search and batch requests; query/country selection; scheduler heartbeat and discovery history; queue pause/resume; failed-job retry; searchable lead review and activity audit.
 - **v0.3.4** — Adds a durable SQLite qualification queue, five-candidate provider-agnostic batch qualification, Gemini and Groq structured-output adapters, retry/backoff and worker leases, 12:00/21:00 UTC discovery scheduling, five-minute qualification scheduling, queue status endpoint and notification retry handling.
 - **v0.3.3** — Adds Google-assisted provisional date eligibility and search/date provenance while preserving public-access restrictions and the existing scoring rubric.

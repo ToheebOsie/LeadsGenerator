@@ -277,15 +277,22 @@ def retry_job(job_id: int):
 
 @app.get('/admin/leads', dependencies=[Depends(require_admin)])
 def admin_leads(
-    limit: int = 50,
-    offset: int = 0,
+    limit: int = Query(default=25, ge=1, le=25),
+    offset: int = Query(default=0, ge=0),
     status: str | None = None,
     min_score: int | None = None,
     q: str | None = None,
 ):
     database = _database()
     try:
-        return {'leads': database.list_admin_leads(limit, offset, status, min_score, q)}
+        leads = database.list_admin_leads(limit, offset, status, min_score, q)
+        total = database.count_admin_leads(status, min_score, q)
+        return {
+            'leads': leads,
+            'total': total,
+            'limit': limit,
+            'offset': offset,
+        }
     finally:
         database.close()
 
