@@ -8,7 +8,12 @@ from datetime import datetime, timezone
 
 from .config import settings
 from .db import LeadDB
-from .qualify import build_qualifier, validate_provider_config
+from .qualify import (
+    QUALIFICATION_PROMPT_VERSION,
+    build_qualifier,
+    normalise_qualification,
+    validate_provider_config,
+)
 from .telegram import TelegramNotifier
 
 logger = logging.getLogger(__name__)
@@ -188,7 +193,7 @@ def process_qualification_batch(db=None, qualifier=None, notifier=None, now=None
             else:
                 for job in jobs:
                     result = results.get(str(job['id']))
-                    if not isinstance(result, dict) or 'score' not in result:
+                    if not isinstance(result, dict):
                         error = f'AI batch response omitted candidate_id {job["id"]}'
                         delay = max(
                             settings.ai_batch_interval_minutes * 60,
@@ -203,7 +208,27 @@ def process_qualification_batch(db=None, qualifier=None, notifier=None, now=None
                             totals['retried'] += 1
                         continue
                     try:
-                        database.save_qualification(job['post_url'], result)
+                        # Re-apply the local qualification policy at the worker
+                        # boundary. Provider adapters and injected implementations
+                        # are both untrusted; no provider-supplied score or boolean
+                        # may bypass quote checks and commercial-intent safeguards.
+                        normalized = normalise_qualification(
+                            result,
+                            job['post_text'],
+                            min_confidence=getattr(settings, 'ai_min_confidence', 0.65),
+                            min_score=settings.min_lead_score,
+                        )
+                        provider_name = str(getattr(settings, 'ai_provider', 'unknown')).lower()
+                        if provider_name == 'gemini':
+                            model_name = getattr(settings, 'gemini_model', '')
+                        elif provider_name == 'groq':
+                            model_name = getattr(settings, 'groq_model', '')
+                        else:
+                            model_name = 'rules'
+                        normalized['qualification_provider'] = provider_name
+                        normalized['qualification_model'] = model_name
+                        normalized['qualification_prompt_version'] = QUALIFICATION_PROMPT_VERSION
+                        database.save_qualification(job['post_url'], normalized)
                         database.complete_qualification_job(job['id'], current)
                         totals['completed'] += 1
                     except Exception as exc:

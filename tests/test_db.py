@@ -200,3 +200,68 @@ def test_admin_leads_are_ordered_by_original_discovery_time_and_count_filters(tm
     assert refreshed_oldest['discovered_at'] == '2026-12-29T08:00:00+00:00'
     assert db.count_admin_leads() == 3
     assert db.count_admin_leads(status='PASS') == 2
+
+
+def test_pending_telegram_notifications_require_evidence_backed_eligibility(tmp_path):
+    db = LeadDB(str(tmp_path / 'notification-policy.sqlite3'))
+    url = 'https://www.facebook.com/author/posts/qualification-policy'
+    candidate = SearchCandidate(url)
+    verification = Verification('PASS', True, False, False, None, 'public and date eligible', 'Post text')
+    db.upsert(candidate, verification)
+
+    # A score alone is insufficient, even when it exceeds the configured threshold.
+    db.save_qualification(url, {
+        'service_match': 'Beta Reading', 'intent': 'explicit_request', 'summary': 'Claimed buyer',
+        'evidence': 'Post text', 'score': 100, 'score_breakdown': {}, 'confidence': 0.99,
+    })
+    assert db.list_pending_notifications(60) == []
+
+    db.save_qualification(url, {
+        'service_match': 'Beta Reading', 'intent': 'explicit_request', 'summary': 'Evidence-backed buyer',
+        'evidence': 'Post text', 'score': 85, 'score_breakdown': {}, 'confidence': 0.9,
+        'qualification_classification': 'qualified_lead', 'notification_eligible': True,
+        'evidence_quotes': {'buying_intent': 'paid beta reader'},
+    })
+    assert len(db.list_pending_notifications(60)) == 1
+
+
+def test_legacy_qualified_rows_are_migrated_to_manual_review_not_auto_notified(tmp_path):
+    path = tmp_path / 'legacy-review.sqlite3'
+    db = LeadDB(str(path))
+    url = 'https://www.facebook.com/author/posts/legacy'
+    db.upsert(SearchCandidate(url), Verification('PASS', True, False, False, None, 'eligible', 'Post text'))
+    db.conn.execute(
+        "UPDATE leads SET lead_score=92,intent='explicit_request',service_match='Beta Reading' WHERE post_url=?",
+        (url,),
+    )
+    db.conn.commit()
+    db.close()
+
+    reopened = LeadDB(str(path))
+    row = reopened.get_lead(url)
+    assert row['qualification_classification'] == 'manual_review'
+    assert row['qualification_review_required'] == 1
+    assert row['notification_eligible'] == 0
+    assert 'Legacy qualification' in row['qualification_block_reason']
+    assert reopened.list_pending_notifications(60) == []
+
+
+def test_database_notification_gate_requires_qualified_classification_and_no_review(tmp_path):
+    db = LeadDB(str(tmp_path / 'notification-classification-gate.sqlite3'))
+    url = 'https://www.facebook.com/author/posts/classification-gate'
+    db.upsert(SearchCandidate(url), Verification('PASS', True, False, False, None, 'eligible', 'Post text'))
+
+    db.save_qualification(url, {
+        'service_match': 'Beta Reading', 'intent': 'explicit_request', 'summary': 'Potential client',
+        'score': 99, 'confidence': 0.99, 'qualification_classification': 'potential_client',
+        'qualification_review_required': True, 'notification_eligible': True,
+    })
+    assert db.get_lead(url)['notification_eligible'] == 0
+    assert db.list_pending_notifications(60) == []
+
+    db.save_qualification(url, {
+        'service_match': 'Beta Reading', 'intent': 'explicit_request', 'summary': 'Qualified lead',
+        'score': 99, 'confidence': 0.99, 'qualification_classification': 'qualified_lead',
+        'qualification_review_required': False, 'notification_eligible': True,
+    })
+    assert len(db.list_pending_notifications(60)) == 1

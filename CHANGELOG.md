@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.3.9 — Evidence-backed qualification hardening
+- Tightened Facebook verification so only recognised individual-post permalink formats can pass; group/profile/collection pages are rejected and unknown URL forms remain pending.
+- Re-normalised every provider result in the worker and ignored provider-supplied total scores and notification flags.
+- Required exact source quotes for key judgement criteria; bounded each component score against its own verified evidence.
+- Added conservative negative-request, free/unpaid exchange and editorial-service self-promotion safeguards, including paid beta/alpha reader advertising.
+- Required semantically relevant evidence for urgency, affirmative payment evidence for willingness-to-pay points, and explicit author-residence evidence for target-market points.
+- Validated score components as actual integers and confidence as an actual numeric value; malformed values cannot inflate qualification.
+- Added qualified-lead, potential-client and not-qualified classifications; low-confidence and ambiguous commercial cases require review.
+- Added a second database-level notification gate requiring qualified classification and no outstanding review flag.
+- Migrated pre-policy qualifications to manual review without deleting leads or discovery records; added provider/model/prompt version traceability.
+- Corrected the lead table label to distinguish search region from verified author residence.
+- Expanded automated tests for negation, free exchanges, self-promotion, quote evidence, urgency, malformed scores, provider bypass attempts and notification gates.
+
 ## v0.3.8 — Newest-first paginated lead table
 - Sorted recent leads by first discovery timestamp (`first_seen_at`) descending, with lead ID as a stable tie-breaker; rechecks do not change the original discovery time.
 - Added an explicit discovery timestamp to every lead row, rendered in the dashboard viewer's local timezone.

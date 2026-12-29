@@ -1,8 +1,8 @@
-# Second Pair Editorial Lead Finder — v0.3.8
+# Second Pair Editorial Lead Finder — v0.3.9
 
 A conservative, public-post-only lead discovery application. It discovers potentially relevant public Facebook posts through Google search, verifies public accessibility, applies date eligibility, and queues eligible posts for controlled AI qualification. It does not contact Facebook users.
 
-## v0.3.8 operating model
+## v0.3.9 operating model
 
 - **Discovery schedule:** runs the first `SEARCH_QUERY_LIMIT` configured search templates across the configured countries at **12:00 UTC** and **21:00 UTC** every day. The dashboard exposes the full query catalogue for manual selection.
 - **Persistent qualification queue:** every candidate must pass public-access verification and date eligibility before it can be queued. Post text and job state are stored in SQLite.
@@ -22,10 +22,13 @@ A conservative, public-post-only lead discovery application. It discovers potent
 - Google result dates are stored separately and are never represented as original Facebook dates.
 - Missing or malformed search-date provenance remains `PENDING`.
 - Public accessibility is independent and mandatory. Explicit private-group or membership restrictions are rejected; generic login pages, ambiguous unavailable content and temporary errors remain `PENDING`.
-- A successful HTTP response alone does not establish public accessibility. Identifiable public post metadata and content are required.
+- A successful HTTP response alone does not establish public accessibility. The final URL must identify an individual Facebook content item (supported post/permalink/video/reel/photo formats), and identifiable public post metadata and content are required. Group landing pages are rejected; unknown URL formats remain pending.
 - Only HTTPS Facebook URLs are accepted. No cookies, Facebook credentials, browser profiles, login flows, group joins, private APIs, or access-control bypasses are used.
 - Only candidates with `status=PASS` and verified public accessibility are enqueued. This preserves the public-access and date gates before AI analysis.
-- The score uses the existing rubric: buying intent 30, service fit 25, problem specificity 15, willingness to pay 15, readiness/urgency 10, evidenced target-market fit 5. Free exchanges are capped at 35. The model cannot infer location from search country.
+- The score uses the existing rubric: buying intent 30, service fit 25, problem specificity 15, willingness to pay 15, readiness/urgency 10, evidenced target-market fit 5. Every scored component requires an exact, verbatim source quote. Free/unpaid exchanges are excluded from automatic notifications and remain capped at 35. The model cannot infer location from search country.
+- Automatic notifications require all safeguards: an explicit commercial request for a supported editorial service, exact source evidence for the buying and service-fit claims, a score at or above `MIN_LEAD_SCORE`, confidence at or above `AI_MIN_CONFIDENCE` (0.65 by default), public-access verification, and date eligibility. A score alone is never sufficient.
+- Qualifications are classified as **qualified lead**, **potential client**, or **not qualified**. Potential clients require human review and are not automatically notified. Negated requests, explicit free exchanges, and editor self-promotion are excluded. The deterministic `rules` provider applies the same policy and only auto-qualifies clear, high-confidence commercial patterns.
+- Existing qualifications from before v0.3.9 are moved to **manual review** because they do not contain the new evidence quotes; their stored scores and records are preserved, but they are not automatically notified.
 - Comment counts are not collected or used for eligibility. Historical columns may remain for compatibility.
 
 ## Stack
@@ -82,6 +85,8 @@ SEARCH_COUNTRIES=us,gb,ca,au
 SEARCH_QUERY_LIMIT=6
 SEARCH_RESULTS_PER_QUERY=10
 MAX_POST_AGE_DAYS=30
+MIN_LEAD_SCORE=60
+AI_MIN_CONFIDENCE=0.65
 
 SEARCH_SCHEDULE_UTC=12:00,21:00
 AI_BATCH_SIZE=5
@@ -195,7 +200,7 @@ The Railway launcher refuses to start if the dashboard token is missing/short or
 
 After deployment:
 
-- Visit `/health` and confirm the response reports version `0.3.8`.
+- Visit `/health` and confirm the response reports version `0.3.9` and qualification policy version `2`.
 - Open `/` and enter the dashboard token.
 - Confirm the scheduler status changes to **online** after its first heartbeat (normally within one scheduler polling interval).
 - Confirm the SQLite path points to `/app/data/leads.sqlite3` and the volume is mounted at `/app/data`.
@@ -224,7 +229,7 @@ The v0.3.5 upgrade adds the operator request queue, discovery locking/history, a
 
 Jobs move through `QUEUED`, `PROCESSING`, `COMPLETED` or `FAILED`. A worker atomically claims due jobs, increments the attempt count and sets a lease. If the process dies while handling a batch, the lease expires and the jobs return to the queue. After `AI_MAX_ATTEMPTS`, a job is marked `FAILED` and remains available for inspection; it is not silently discarded. A successful qualification result is persisted before its job is marked completed.
 
-Telegram notification failures do not reset a completed qualification. Leads above `MIN_LEAD_SCORE` whose `notified_at` is still NULL remain eligible for notification retries.
+Telegram notification failures do not reset a completed qualification. Only leads classified as `qualified_lead`, with `qualification_review_required=0` and `notification_eligible=1`, above `MIN_LEAD_SCORE`, publicly accessible and not yet notified are eligible for Telegram delivery. Each provider response is normalised again by the worker before persistence; supplied total scores and notification flags are ignored. The database stores evidence quotes, classification, review/block reason, provider, model and prompt version for traceability.
 
 ## Date provenance
 
@@ -248,9 +253,12 @@ The automated suite mocks external HTTP providers. It does not make live Serper,
 5. The scheduler is a lightweight in-process loop and should run as one persistent service. It is not a distributed scheduler for multiple independent hosts sharing a network filesystem.
 6. SQLite is intended for this single-host deployment model. Use a database designed for multi-host concurrency before scaling workers across machines.
 7. Provider rate limits and availability remain external constraints. Batching reduces request count but does not guarantee that a provider will accept every batch.
+8. The model-reported confidence value is a review signal, not a statistically calibrated probability of correctness. Thresholds should be monitored against a manually labelled sample of real posts.
+9. Qualification evidence and rules reduce false positives but cannot guarantee perfect semantic judgement. Keep potential clients and borderline cases under human review, especially while collecting evaluation data.
 
 ## Version history
 
+- **v0.3.9** — Hardens individual Facebook post verification; adds verbatim evidence quotes, evidence-bounded score normalisation, commercial-intent and free/negative/self-promotion safeguards, three lead classifications, confidence-aware notification gates, legacy manual-review migration, and qualification provider/model/prompt traceability.
 - **v0.3.8** — Sorts the recent-leads table by original discovery time, displays local discovery timestamps and adds 25-lead server-side pagination with filtered totals.
 - **v0.3.7** — Adds multiple Telegram notification recipients with per-recipient delivery tracking.
 - **v0.3.6** — Adds 10 author pain-point searches as a separate query group.

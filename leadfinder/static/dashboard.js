@@ -53,6 +53,7 @@
     $('scheduler-last-seen').textContent = `Scheduler heartbeat · ${dt(data.scheduler.last_seen_at)}`;
     $('stat-queued').textContent = q.queued;
     $('stat-qualified').textContent = data.leads.qualified;
+    $('stat-potential').textContent = data.leads.potential_clients || 0;
     $('stat-failed').textContent = q.failed;
     $('stat-total').textContent = data.leads.total;
     $('queue-queued').textContent = q.queued;
@@ -90,8 +91,13 @@
     if (search) query.set('q', search);
     const data = await api(`/admin/leads?${query}`);
     if (requestId !== state.leadsRequestId) return;
-    const html = data.leads.map((lead) => `<tr><td><a class="lead-title" target="_blank" rel="noopener" href="${esc(lead.post_url)}">${esc(lead.title || lead.post_url)}</a><span class="lead-sub">${esc(lead.post_url)}</span></td><td><time datetime="${esc(lead.discovered_at || lead.first_seen_at || '')}">${dtFull(lead.discovered_at || lead.first_seen_at)}</time></td><td>${esc((lead.source_country || '—').toUpperCase())} / ${esc(lead.query_id ? `${lead.query_id} · ${state.queryLabels[lead.query_id] || 'Search'}` : '—')}</td><td><span class="status-tag status-${esc(lead.status)}">${esc(lead.status)}</span></td><td>${lead.lead_score == null ? '—' : `<strong>${esc(lead.lead_score)}</strong>`}</td><td>${esc(lead.intent || '—')}</td><td>${esc(lead.date_confidence || lead.date_eligibility_basis || '—')}</td></tr>`).join('');
-    $('lead-rows').innerHTML = html || '<tr><td colspan="7" class="empty-cell">No matching leads.</td></tr>';
+    const html = data.leads.map((lead) => {
+      const classification = lead.qualification_classification || (lead.lead_score == null ? 'awaiting_analysis' : 'manual_review');
+      const labels = { qualified_lead:'Qualified lead', potential_client:'Potential client', not_qualified:'Not qualified', manual_review:'Manual review', awaiting_analysis:'Awaiting analysis' };
+      const blockReason = lead.qualification_block_reason || (lead.qualification_review_required ? 'Human review required' : '');
+      return `<tr><td><a class="lead-title" target="_blank" rel="noopener" href="${esc(lead.post_url)}">${esc(lead.title || lead.post_url)}</a><span class="lead-sub">${esc(lead.post_url)}</span></td><td><time datetime="${esc(lead.discovered_at || lead.first_seen_at || '')}">${dtFull(lead.discovered_at || lead.first_seen_at)}</time></td><td title="Search region, not verified author residence">${esc((lead.search_country || lead.source_country || '—').toUpperCase())} / ${esc(lead.query_id ? `${lead.query_id} · ${state.queryLabels[lead.query_id] || 'Search'}` : '—')}</td><td><span class="status-tag status-${esc(lead.status)}">${esc(lead.status)}</span></td><td title="${esc(blockReason)}"><span class="status-tag qualification-${esc(classification)}">${esc(labels[classification] || classification)}</span>${lead.qualification_review_required ? '<span class="lead-sub">Review required</span>' : ''}</td><td>${lead.lead_score == null ? '—' : `<strong>${esc(lead.lead_score)}</strong>`}</td><td>${esc(lead.intent || '—')}</td><td>${esc(lead.date_confidence || lead.date_eligibility_basis || '—')}</td></tr>`;
+    }).join('');
+    $('lead-rows').innerHTML = html || '<tr><td colspan="8" class="empty-cell">No matching leads.</td></tr>';
     state.leadsLoaded = data.leads.length;
     state.leadTotal = Number(data.total ?? data.leads.length);
     const pageCount = Math.max(1, Math.ceil(state.leadTotal / state.leadPageSize));

@@ -16,7 +16,7 @@
       </a>
       <div class="topbar-right">
         <span id="scheduler-pill" class="pill neutral"><i></i> Scheduler unknown</span>
-        <span id="version" class="version">v0.3.8</span>
+        <span id="version" class="version">v0.3.9</span>
         <button id="refresh-button" class="button button-quiet" type="button">Refresh</button>
       </div>
     </header>
@@ -46,7 +46,8 @@
       <div id="dashboard-content" hidden>
         <section class="stats-grid" aria-label="Lead finder summary">
           <article class="stat-card"><div class="stat-label">Queued for AI</div><div class="stat-value" id="stat-queued">—</div><div class="stat-note">Waiting for qualification</div></article>
-          <article class="stat-card"><div class="stat-label">Qualified</div><div class="stat-value" id="stat-qualified">—</div><div class="stat-note">AI analysis saved</div></article>
+          <article class="stat-card"><div class="stat-label">Qualified leads</div><div class="stat-value" id="stat-qualified">—</div><div class="stat-note">Evidence-backed buying intent</div></article>
+          <article class="stat-card"><div class="stat-label">Potential clients</div><div class="stat-value" id="stat-potential">—</div><div class="stat-note">Need human review</div></article>
           <article class="stat-card"><div class="stat-label">Failed jobs</div><div class="stat-value" id="stat-failed">—</div><div class="stat-note">Require attention</div></article>
           <article class="stat-card"><div class="stat-label">All discovered</div><div class="stat-value" id="stat-total">—</div><div class="stat-note">Saved lead records</div></article>
         </section>
@@ -97,7 +98,8 @@
 
         <section class="panel section-panel">
           <div class="panel-heading"><div><p class="eyebrow">LEAD PIPELINE</p><h2>Recent leads</h2><p class="muted">Newest discoveries first · timestamps shown in your local timezone.</p></div><div class="lead-filters"><input id="lead-search" type="search" placeholder="Search leads…" aria-label="Search leads"><select id="lead-status" aria-label="Filter lead status"><option value="">All statuses</option><option value="PASS">Eligible</option><option value="PENDING">Pending</option><option value="REJECT">Rejected</option></select></div></div>
-          <div class="table-wrap"><table><thead><tr><th>Lead</th><th>Discovered</th><th>Market / query</th><th>Status</th><th>AI score</th><th>Intent</th><th>Date basis</th></tr></thead><tbody id="lead-rows"><tr><td colspan="7" class="empty-cell">Connect to load leads.</td></tr></tbody></table></div>
+          <div class="table-wrap"><table><thead><tr><th>Lead</th><th>Discovered</th><th>Search region / query</th><th>Eligibility</th><th>Classification</th><th>AI score</th><th>Intent</th><th>Date basis</th></tr></thead><tbody id="lead-rows"><tr><td colspan="8" class="empty-cell">Connect to load leads.</td></tr></tbody></table></div>
+          <p class="footnote">Search region is the Google/Serper query region, not verified author residence. Qualified leads have evidence-backed buying intent; potential clients need human review; not-qualified records are excluded from automatic notifications.</p>
           <div class="table-footer lead-pagination"><div class="lead-pagination-summary"><span id="lead-count" class="muted small">—</span><span id="lead-page-info" class="muted small">Page —</span></div><div class="pagination-controls"><button id="lead-prev" class="button button-quiet" type="button" disabled>Previous</button><button id="lead-next" class="button button-quiet" type="button" disabled>Next</button></div></div>
         </section>
 

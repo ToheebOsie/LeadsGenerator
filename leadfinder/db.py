@@ -22,6 +22,14 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS leads(
  lead_score INTEGER,
  score_breakdown TEXT,
  confidence REAL,
+ evidence_quotes TEXT,
+ qualification_classification TEXT,
+ notification_eligible INTEGER NOT NULL DEFAULT 0,
+ qualification_review_required INTEGER NOT NULL DEFAULT 0,
+ qualification_block_reason TEXT,
+ qualification_provider TEXT,
+ qualification_model TEXT,
+ qualification_prompt_version TEXT,
  status TEXT NOT NULL,
  rejection_reason TEXT,
  first_seen_at TEXT NOT NULL,
@@ -169,6 +177,14 @@ MIGRATIONS = {
     "search_executed_at": "ALTER TABLE leads ADD COLUMN search_executed_at TEXT",
     "search_provider": "ALTER TABLE leads ADD COLUMN search_provider TEXT",
     "search_result_date": "ALTER TABLE leads ADD COLUMN search_result_date TEXT",
+    "evidence_quotes": "ALTER TABLE leads ADD COLUMN evidence_quotes TEXT",
+    "qualification_classification": "ALTER TABLE leads ADD COLUMN qualification_classification TEXT",
+    "notification_eligible": "ALTER TABLE leads ADD COLUMN notification_eligible INTEGER NOT NULL DEFAULT 0",
+    "qualification_review_required": "ALTER TABLE leads ADD COLUMN qualification_review_required INTEGER NOT NULL DEFAULT 0",
+    "qualification_block_reason": "ALTER TABLE leads ADD COLUMN qualification_block_reason TEXT",
+    "qualification_provider": "ALTER TABLE leads ADD COLUMN qualification_provider TEXT",
+    "qualification_model": "ALTER TABLE leads ADD COLUMN qualification_model TEXT",
+    "qualification_prompt_version": "ALTER TABLE leads ADD COLUMN qualification_prompt_version TEXT",
 }
 
 
@@ -191,6 +207,20 @@ class LeadDB:
         for column, sql in MIGRATIONS.items():
             if column not in columns:
                 self.conn.execute(sql)
+        # Existing AI decisions predate verbatim evidence and the stronger
+        # notification policy. Preserve their scores for inspection, but keep
+        # them out of automatic Telegram delivery until a human reviews them.
+        self.conn.execute(
+            """UPDATE leads
+               SET qualification_classification='manual_review',
+                   qualification_review_required=1,
+                   notification_eligible=0,
+                   qualification_block_reason=COALESCE(
+                       qualification_block_reason,
+                       'Legacy qualification predates evidence-backed notification safeguards; review manually.'
+                   )
+               WHERE lead_score IS NOT NULL AND qualification_classification IS NULL"""
+        )
         self.conn.commit()
 
     def upsert(self, candidate, verification, qualification=None, now=None):
@@ -444,13 +474,30 @@ class LeadDB:
         self.conn.commit()
 
     def save_qualification(self, url, qualification):
+        classification = qualification.get('qualification_classification', 'not_qualified')
+        review_required = bool(qualification.get('qualification_review_required', False))
+        notification_eligible = bool(
+            qualification.get('notification_eligible', False)
+            and classification == 'qualified_lead'
+            and not review_required
+        )
         self.conn.execute(
             """UPDATE leads SET service_match=?,intent=?,summary=?,evidence=?,lead_score=?,
-               score_breakdown=?,confidence=?,last_checked_at=? WHERE post_url=?""",
+               score_breakdown=?,confidence=?,evidence_quotes=?,qualification_classification=?,
+               notification_eligible=?,qualification_review_required=?,qualification_block_reason=?,
+               qualification_provider=?,qualification_model=?,qualification_prompt_version=?,
+               last_checked_at=? WHERE post_url=?""",
             (qualification.get('service_match'), qualification.get('intent'),
              qualification.get('summary'), qualification.get('evidence'),
              qualification.get('score'), json.dumps(qualification.get('score_breakdown', {})),
-             qualification.get('confidence'), datetime.now(timezone.utc).isoformat(), url),
+             qualification.get('confidence'), json.dumps(qualification.get('evidence_quotes', {})),
+             classification,
+             int(notification_eligible),
+             int(review_required),
+             qualification.get('qualification_block_reason'),
+             qualification.get('qualification_provider'), qualification.get('qualification_model'),
+             qualification.get('qualification_prompt_version'),
+             datetime.now(timezone.utc).isoformat(), url),
         )
         self.conn.commit()
 
@@ -460,7 +507,10 @@ class LeadDB:
 
     def list_pending_notifications(self, min_score=60, limit=50):
         return [dict(row) for row in self.conn.execute(
-            """SELECT * FROM leads WHERE status='PASS' AND lead_score>=? AND notified_at IS NULL
+            """SELECT * FROM leads WHERE status='PASS' AND public_access_verified=1
+               AND qualification_classification='qualified_lead'
+               AND qualification_review_required=0 AND notification_eligible=1
+               AND lead_score>=? AND notified_at IS NULL
                ORDER BY last_checked_at LIMIT ?""",
             (min_score, max(1, int(limit))),
         )]
@@ -804,6 +854,10 @@ class LeadDB:
         rows = self.conn.execute(
             f"""SELECT id,post_url,title,snippet,query_id,source_country,post_date,post_age_days,
                        status,service_match,intent,summary,evidence,lead_score,confidence,
+                       qualification_classification,notification_eligible,
+                       qualification_review_required,qualification_block_reason,evidence_quotes,
+                       qualification_provider,qualification_model,qualification_prompt_version,
+                       source_country AS search_country,
                        date_confidence,date_eligibility_basis,notified_at,first_seen_at,
                        first_seen_at AS discovered_at,last_checked_at
                 FROM leads{where} ORDER BY first_seen_at DESC,id DESC LIMIT ? OFFSET ?""", params

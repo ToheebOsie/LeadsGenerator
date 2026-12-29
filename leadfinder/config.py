@@ -60,6 +60,7 @@ class Settings:
     database_path: str = os.getenv('DATABASE_PATH', './data/leads.sqlite3')
     max_post_age_days: int = int(os.getenv('MAX_POST_AGE_DAYS', '30'))
     min_lead_score: int = int(os.getenv('MIN_LEAD_SCORE', '60'))
+    ai_min_confidence: float = float(os.getenv('AI_MIN_CONFIDENCE', '0.65'))
     search_results_per_query: int = int(os.getenv('SEARCH_RESULTS_PER_QUERY', '10'))
     search_query_limit: int = int(os.getenv('SEARCH_QUERY_LIMIT', '6'))
     search_schedule_utc: tuple = _search_schedule()
@@ -82,6 +83,8 @@ class Settings:
             raise ValueError('AI_BATCH_INTERVAL_MINUTES must be at least 1')
         if self.ai_max_attempts < 1:
             raise ValueError('AI_MAX_ATTEMPTS must be at least 1')
+        if not 0.0 <= self.ai_min_confidence <= 1.0:
+            raise ValueError('AI_MIN_CONFIDENCE must be between 0 and 1')
         if self.ai_retry_base_seconds < 1 or self.ai_worker_lock_seconds < 1:
             raise ValueError('AI retry and worker lock durations must be positive')
         if self.search_misfire_grace_minutes < 0:

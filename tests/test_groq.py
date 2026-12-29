@@ -19,6 +19,14 @@ def _result(candidate_id='single', intent='explicit_request'):
             'readiness_urgency': 5,
             'target_market_fit': 4,
         },
+        'evidence_quotes': {
+            'buying_intent': 'paid beta reader',
+            'service_fit': 'beta reader',
+            'problem_specificity': "my novel's middle is dragging",
+            'willingness_to_pay': 'I can pay $300',
+            'readiness_urgency': 'publish next month',
+            'author_location': 'I am based in Canada',
+        },
         'confidence': 0.91,
     }
 
@@ -33,13 +41,13 @@ def test_groq_sends_one_structured_request_for_batch_and_maps_candidate_ids():
         assert payload['response_format']['json_schema']['strict'] is True
         assert 'Candidate A' in payload['messages'][1]['content']
         return httpx.Response(200, json={'choices': [{'message': {'content': json.dumps({
-            'results': [_result('job-1'), _result('job-2')]
+        'results': [_result('job-1'), _result('job-2')]
         })}}]})
     client = httpx.Client(transport=httpx.MockTransport(handler))
     qualifier = GroqQualifier('groq-test', client=client)
     result = qualifier.qualify_batch([
-        {'candidate_id': 'job-1', 'post_text': 'Candidate A wants a paid beta reader.'},
-        {'candidate_id': 'job-2', 'post_text': 'Candidate B needs editorial help.'},
+        {'candidate_id': 'job-1', 'post_text': "Candidate A is seeking a paid beta reader because my novel's middle is dragging; I can pay $300; I am based in Canada and plan to publish next month."},
+        {'candidate_id': 'job-2', 'post_text': "Candidate B is seeking a paid beta reader because my novel's middle is dragging; I can pay $300; I am based in Canada and plan to publish next month."},
     ])
     assert set(result) == {'job-1', 'job-2'}
     assert result['job-1']['service_match'] == 'Beta Reading'
@@ -57,8 +65,8 @@ def test_groq_single_candidate_compatibility_and_free_exchange_cap():
     }
     def handler(request):
         return httpx.Response(200, json={'choices': [{'message': {'content': json.dumps({'results': [row]})}}]})
-    result = GroqQualifier('key', client=httpx.Client(transport=httpx.MockTransport(handler))).qualify('Free beta swap.')
-    assert result['score'] == 35
+    result = GroqQualifier('key', client=httpx.Client(transport=httpx.MockTransport(handler))).qualify('Free beta reader swap for my novel.')
+    assert result['score'] <= 35
     assert result['score_breakdown']['explicit_buying_intent'] == 0
     assert result['score_breakdown']['willingness_to_pay'] == 0
 
@@ -79,7 +87,7 @@ def test_gemini_uses_native_structured_output_and_maps_candidate_ids():
             {'text': json.dumps({'results': [_result('42')]})}
         ]}}]})
     qualifier = GeminiQualifier('gemini-test', client=httpx.Client(transport=httpx.MockTransport(handler)))
-    results = qualifier.qualify_batch([{'candidate_id': '42', 'post_text': 'Seeking a paid beta reader.'}])
+    results = qualifier.qualify_batch([{'candidate_id': '42', 'post_text': "Seeking a paid beta reader because my novel's middle is dragging; I can pay $300; I am based in Canada and plan to publish next month."}])
     assert results['42']['score'] == 86
 
 

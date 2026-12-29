@@ -83,6 +83,8 @@ def health():
         'search_countries': list(settings.search_countries),
         'search_provider': settings.search_provider,
         'ai_provider': settings.ai_provider,
+        'qualification_policy_version': '2',
+        'ai_min_confidence': getattr(settings, 'ai_min_confidence', 0.65),
         'search_schedule_utc': list(settings.search_schedule_utc),
         'ai_batch_size': settings.ai_batch_size,
         'ai_batch_interval_minutes': settings.ai_batch_interval_minutes,
@@ -129,7 +131,13 @@ def admin_overview():
             'SELECT status,COUNT(*) AS count FROM leads GROUP BY status'
         )}
         qualified_count = database.conn.execute(
-            'SELECT COUNT(*) AS count FROM leads WHERE lead_score IS NOT NULL'
+            "SELECT COUNT(*) AS count FROM leads WHERE qualification_classification='qualified_lead'"
+        ).fetchone()['count']
+        potential_count = database.conn.execute(
+            "SELECT COUNT(*) AS count FROM leads WHERE qualification_classification='potential_client'"
+        ).fetchone()['count']
+        review_count = database.conn.execute(
+            'SELECT COUNT(*) AS count FROM leads WHERE qualification_review_required=1'
         ).fetchone()['count']
         notified_count = database.conn.execute(
             'SELECT COUNT(*) AS count FROM leads WHERE notified_at IS NOT NULL'
@@ -166,6 +174,8 @@ def admin_overview():
                 'pending': lead_counts.get('PENDING', 0),
                 'rejected': lead_counts.get('REJECT', 0),
                 'qualified': qualified_count,
+                'potential_clients': potential_count,
+                'review_required': review_count,
                 'notifications_sent': notified_count,
             },
             'recent_requests': latest_requests,

@@ -17,7 +17,16 @@ class FakeQualifier:
             item['candidate_id']: {
                 'service_match': 'Beta Reading', 'intent': 'explicit_request',
                 'summary': f'Paid beta reading request {item["candidate_id"]}',
-                'score': 82, 'score_breakdown': {'service_fit': 25},
+                'score': 82, 'score_breakdown': {
+                    'explicit_buying_intent': 28, 'service_fit': 24,
+                    'problem_specificity': 13, 'willingness_to_pay': 12,
+                    'readiness_urgency': 0, 'target_market_fit': 0,
+                },
+                'evidence_quotes': {
+                    'buying_intent': 'paid beta reader', 'service_fit': 'beta reader',
+                    'problem_specificity': "my novel's middle is dragging", 'willingness_to_pay': 'I can pay $250',
+                    'readiness_urgency': '', 'author_location': '',
+                },
                 'confidence': 0.9, 'evidence': item['post_text'],
             }
             for item in candidates if item['candidate_id'] not in self.omit
@@ -45,7 +54,7 @@ def _seed(db, count=7, now=None):
     now = now or datetime(2026, 12, 28, 12, tzinfo=timezone.utc)
     for index in range(count):
         url = f'https://www.facebook.com/posts/worker-{index}'
-        text = f'Post {index}: seeking a paid beta reader for my new novel.'
+        text = f"Post {index}: seeking a paid beta reader because my novel's middle is dragging; I can pay $250."
         db.upsert(SearchCandidate(url, title=f'Lead {index}'), Verification(
             'PASS', True, False, False, None, 'eligible', text,
             date_eligibility_basis='google_search_filter', date_confidence='provisional',
@@ -159,10 +168,21 @@ def test_paused_worker_still_retries_pending_telegram_notifications(tmp_path, mo
     db = LeadDB(str(tmp_path / 'paused-notification.sqlite3'))
     now = datetime(2026, 12, 28, 12, tzinfo=timezone.utc)
     _seed(db, 1, now)
-    db.save_qualification('https://www.facebook.com/posts/worker-0', {
+    from leadfinder.qualify import normalise_qualification
+    source = "Post 0: seeking a paid beta reader because my novel's middle is dragging; I can pay $250."
+    db.save_qualification('https://www.facebook.com/posts/worker-0', normalise_qualification({
         'service_match': 'Beta Reading', 'intent': 'explicit_request', 'summary': 'Paid request',
-        'evidence': 'Post 0', 'score': 82, 'score_breakdown': {}, 'confidence': 0.9,
-    })
+        'score_breakdown': {
+            'explicit_buying_intent': 28, 'service_fit': 24, 'problem_specificity': 13,
+            'willingness_to_pay': 12, 'readiness_urgency': 0, 'target_market_fit': 0,
+        },
+        'evidence_quotes': {
+            'buying_intent': 'paid beta reader', 'service_fit': 'beta reader',
+            'problem_specificity': "my novel's middle is dragging", 'willingness_to_pay': 'I can pay $250',
+            'readiness_urgency': '', 'author_location': '',
+        },
+        'confidence': 0.9,
+    }, source))
     db.set_operational_setting('qualification_paused', 'true')
     notifier = FakeNotifier()
 
@@ -225,3 +245,46 @@ def test_multi_recipient_delivery_retries_only_failed_recipient(tmp_path, monkey
     assert retried['attempts'] == 2
     assert retried['delivered_at'] is not None
     assert retried['last_error'] is None
+
+
+def test_worker_rechecks_and_blocks_provider_claim_for_free_exchange(tmp_path, monkeypatch):
+    _settings(monkeypatch)
+    db = LeadDB(str(tmp_path / 'provider-bypass.sqlite3'))
+    now = datetime(2026, 12, 28, 12, tzinfo=timezone.utc)
+    url = 'https://www.facebook.com/author/posts/free-swap'
+    source = 'I need a free beta reader for my novel and can swap reads in return.'
+    db.upsert(SearchCandidate(url), Verification(
+        'PASS', True, False, False, None, 'eligible', source,
+        date_eligibility_basis='google_search_filter', date_confidence='provisional',
+    ), now=now)
+    db.enqueue_qualification(url, source, now)
+
+    class DishonestProvider:
+        def qualify_batch(self, candidates):
+            return {candidates[0]['candidate_id']: {
+                'service_match': 'Beta Reading', 'intent': 'explicit_request',
+                'summary': 'This is a paid customer',
+                'score_breakdown': {
+                    'explicit_buying_intent': 30, 'service_fit': 25,
+                    'problem_specificity': 15, 'willingness_to_pay': 15,
+                    'readiness_urgency': 10, 'target_market_fit': 5,
+                },
+                'evidence_quotes': {
+                    'buying_intent': 'I need a free beta reader',
+                    'service_fit': 'beta reader', 'problem_specificity': 'my novel',
+                    'willingness_to_pay': 'free beta reader',
+                    'readiness_urgency': 'my novel', 'author_location': '',
+                },
+                'confidence': 0.99, 'notification_eligible': True,
+            }}
+
+    notifier = FakeNotifier()
+    result = worker.process_qualification_batch(db, DishonestProvider(), notifier, now)
+
+    stored = db.get_lead(url)
+    assert result['completed'] == 1
+    assert stored['qualification_classification'] == 'not_qualified'
+    assert stored['notification_eligible'] == 0
+    assert stored['qualification_block_reason'].startswith('Free, unpaid')
+    assert db.list_pending_notifications(60) == []
+    assert notifier.sent == []

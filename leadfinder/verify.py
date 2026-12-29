@@ -8,7 +8,8 @@ is REJECTED. Missing publication-date metadata remains pending here; the separat
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
-from urllib.parse import urlparse
+import re
+from urllib.parse import parse_qs, urlparse
 import httpx
 from .models import SearchCandidate, Verification
 
@@ -44,8 +45,11 @@ class MetaParser(HTMLParser):
         self.meta = {}
         self.times = []
         self.text_parts = []
+        self._skip_depth = 0
 
     def handle_starttag(self, tag, attrs):
+        if tag in {'script', 'style', 'noscript'}:
+            self._skip_depth += 1
         attrs = dict(attrs)
         if tag == "meta":
             key = (attrs.get("property") or attrs.get("name") or "").lower()
@@ -55,7 +59,58 @@ class MetaParser(HTMLParser):
             self.times.append(attrs["datetime"])
 
     def handle_data(self, data):
-        self.text_parts.append(data)
+        if self._skip_depth == 0:
+            self.text_parts.append(data)
+
+    def handle_endtag(self, tag):
+        if tag in {'script', 'style', 'noscript'} and self._skip_depth:
+            self._skip_depth -= 1
+
+
+def _individual_post_url(url: str) -> bool:
+    """Return true only for URL shapes that identify one Facebook content item.
+
+    Facebook has several permalink formats. Group/profile landing pages are
+    deliberately not accepted as posts. Unknown formats remain inconclusive
+    rather than being treated as public posts.
+    """
+    parsed = urlparse(url)
+    host = (parsed.hostname or '').lower()
+    if parsed.scheme != 'https' or not (host == 'facebook.com' or host.endswith('.facebook.com')):
+        return False
+    path = (parsed.path or '').rstrip('/')
+    lower_path = path.lower()
+    query = parse_qs(parsed.query)
+
+    if lower_path.endswith(('/permalink.php', '/story.php')):
+        return bool(query.get('story_fbid'))
+    if lower_path.endswith('/photo.php') or lower_path == '/photo':
+        return bool(query.get('fbid'))
+    if lower_path == '/watch':
+        return bool(query.get('v'))
+    if re.search(r"/groups/[^/]+/(?:posts|permalink|videos)/[^/]+$", lower_path):
+        return True
+    if re.search(r"/(?:posts|permalink|reel|videos)/[^/]+$", lower_path):
+        return True
+    if re.search(r"/[^/]+/(?:posts|permalink|videos|photos)/[^/]+$", lower_path):
+        return True
+    # Shared links are accepted only if Facebook redirects them to a supported
+    # individual-content URL; a /share/p/<token> by itself is not proof.
+    return False
+
+
+def _known_collection_url(url: str) -> bool:
+    parsed = urlparse(url)
+    path = (parsed.path or '').rstrip('/').lower()
+    if re.fullmatch(r'/groups/[^/]+', path):
+        return True
+    if re.fullmatch(r'/pages/[^/]+/\d+', path):
+        return True
+    if path in {'/profile.php', '/pages', '/groups', '/watch', '/'}:
+        return True
+    if path.endswith('/about') or path.endswith('/photos') or path.endswith('/videos'):
+        return True
+    return False
 
 
 def _parse_date(value):
@@ -156,6 +211,30 @@ def verify_public_post(candidate: SearchCandidate, client=None) -> Verification:
                       (parser.times[0] if parser.times else None))
         post_date = _parse_date(date_value)
         text = " ".join(parser.text_parts)
+
+        # A title and a long body can describe a group/profile landing page.
+        # Require a permalink-shaped final URL before public access can be
+        # established. This prevents community pages from becoming lead posts.
+        if not _individual_post_url(final_url):
+            if _known_collection_url(final_url):
+                return _result(candidate, "REJECT", "Facebook URL identifies a group, profile, or collection page rather than an individual post",
+                               public=False, response=r, final_url=final_url,
+                               page_type='non_post_page',
+                               evidence=f"Final URL is not an individual-content permalink: {final.path}")
+            return _result(candidate, "PENDING", "Facebook URL format does not establish an individual post permalink",
+                           public=False, response=r, final_url=final_url,
+                           page_type='unrecognized_url_format',
+                           evidence=f"Final URL path is not a supported post permalink: {final.path}")
+
+        # If Facebook publishes a canonical URL, it must also identify an
+        # individual item; do not let a post-looking candidate URL mask a
+        # redirect/canonicalization to a collection page.
+        canonical_url = parser.meta.get('og:url')
+        if canonical_url and not _individual_post_url(canonical_url):
+            return _result(candidate, "PENDING", "Facebook canonical metadata does not identify an individual post",
+                           public=False, response=r, final_url=final_url,
+                           page_type='canonical_not_post',
+                           evidence=f"og:url is not a recognised post permalink: {canonical_url[:300]}")
 
         # A successful HTTP 200 alone is not evidence of a publicly visible post.
         has_post_metadata = bool(parser.meta.get("og:title") or parser.meta.get("twitter:title"))
