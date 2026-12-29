@@ -15,7 +15,7 @@ import httpx
 
 GROQ_ENDPOINT = 'https://api.groq.com/openai/v1/chat/completions'
 GEMINI_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent'
-QUALIFICATION_PROMPT_VERSION = '2'
+QUALIFICATION_PROMPT_VERSION = '4'
 DEFAULT_MIN_CONFIDENCE = 0.65
 
 SERVICE_TERMS = {
@@ -112,14 +112,15 @@ SYSTEM_PROMPT = (
     'Return one result per candidate and preserve candidate_id exactly. Use service_match from the supplied enum and '
     'intent from explicit_request, problem_discussion, free_exchange, unclear. A direct request for an editor or paid '
     'editorial service may be explicit_request; do not treat ordinary problem discussion as a purchase request. '
-    'For each evidence_quotes field, copy a short, exact, verbatim excerpt from the post; use an empty string when '
-    'the post does not contain evidence. Never paraphrase or invent quotations. buying_intent must directly support '
+    'For each evidence_quotes field, copy a short, exact, verbatim excerpt from the post; use an empty string only '
+    'when you cannot identify relevant source wording. Never paraphrase or invent quotations. buying_intent must directly support '
     'a request to hire/buy professional editorial help. willingness_to_pay must contain affirmative payment evidence, '
     'not a statement that the author cannot or will not pay. author_location must explicitly show where the author '
     'lives or is based; never infer residence from search country, genre, group, or profile. '
     'Score components: explicit_buying_intent (0-30), service_fit (0-25), problem_specificity (0-15), '
     'willingness_to_pay (0-15), readiness_urgency (0-10), target_market_fit (0-5). Do not award points without '
-    'supporting quotes. target_market_fit is only for explicitly evidenced author residence in the US, UK, Canada, '
+    'supporting quotes. The score_breakdown numbers are preliminary suggestions only; the application independently '
+    'recalculates every point from source-verified evidence. target_market_fit is only for explicitly evidenced author residence in the US, UK, Canada, '
     'or Australia. For free_exchange, give zero buying-intent and willingness-to-pay points and keep the total at 35 or less. '
     'Confidence is 0-1. Summary must be factual and must not invent budget, location, deadline, or purchasing intent.'
 )
@@ -144,6 +145,9 @@ SERVICE_REQUEST_PATTERNS = [
 ]
 PAYMENT_PATTERNS = [
     re.compile(r"\b(?:willing to pay|happy to pay|prepared to pay|can pay|will pay|paying for|my budget|budget is|budget of|have a budget|can afford|funds set aside)\b", re.I),
+    re.compile(r"\b(?:i|we)\s+have\s+(?:a\s+)?[$£€]\s?\d[\d,.]*\s+(?:budget|to spend)\b", re.I),
+    re.compile(r"\b(?:budget|funds)\s*(?:is|of|:)?\s*[$£€]\s?\d[\d,.]*\b", re.I),
+    re.compile(r"\b(?:i|we)\s+can\s+spend\s+[$£€]\s?\d[\d,.]*\b", re.I),
 ]
 NEGATIVE_PAYMENT_RE = re.compile(
     r"\b(?:not willing to pay|not prepared to pay|unwilling to pay|can't pay|cannot pay|"
@@ -200,7 +204,9 @@ DETAILED_PROBLEM_RE = re.compile(
     r"characters feel flat|passive protagonist|protagonist feels passive|motivations?|"
     r"characters sound the same|sound the same|dragging|drags?|rushed ending|ending feels rushed|"
     r"weak ending|ending is earned|ending not earned|chapters? feel disconnected|"
-    r"readers? lose interest|readers? (?:are )?confused|info dump|worldbuilding|"
+    r"readers? lose interest|readers? (?:are )?confused|not engaging|info dump|worldbuilding|"
+    r"conflicting feedback|beta readers? disagree|feedback.{0,20}(?:conflict|contradict)|"
+    r"don't know what to revise|do not know what to revise|"
     r"continuity issue|too much setup|scene flow|scene transition)\b", re.I,
 )
 PROBLEM_SPECIFICITY_RE = re.compile(
@@ -208,6 +214,7 @@ PROBLEM_SPECIFICITY_RE = re.compile(
     r"plot holes?|plot has holes|lose interest|loses interest|losing interest|disconnected|motivations?|"
     r"passive protagonist|protagonist feels passive|characters feel flat|sounds? the same|pacing|drags?|dragging|weak ending|revisions?|revise|"
     r"doesn't work|does not work|too much setup|info dump|continuity issue|"
+    r"conflicting feedback|beta readers? disagree|don't know what to revise|do not know what to revise|"
     r"revision|revised|rewrite|fresh eyes|second opinion)\b", re.I
 )
 SERVICE_EVIDENCE_PATTERNS = {
@@ -226,18 +233,106 @@ AUTHOR_LOCATION_RE = re.compile(
 )
 
 
-def _fold(value: str) -> str:
-    value = unicodedata.normalize('NFKC', str(value or '')).casefold()
-    return ' '.join(value.split())
+_TOKEN_RE = re.compile(r"[^\W_]+(?:['’][^\W_]+)?", re.UNICODE)
+_QUOTE_STOPWORDS = {
+    'a', 'an', 'and', 'are', 'as', 'at', 'be', 'been', 'being', 'but', 'by',
+    'can', 'could', 'did', 'do', 'does', 'for', 'from', 'had', 'has', 'have',
+    'he', 'her', 'hers', 'him', 'his', 'how', 'i', 'if', 'in', 'is', 'it',
+    'its', 'me', 'my', 'of', 'on', 'or', 'our', 'ours', 'she', 'the', 'their',
+    'them', 'they', 'this', 'those', 'to', 'us', 'we', 'were', 'what', 'when',
+    'where', 'which', 'who', 'will', 'with', 'would', 'you', 'your', 'yours',
+    'author', 'authors', 'post', 'says', 'said', 'that', 'there', 'then', 'these',
+}
 
 
-def _verified_quote(value: Any, source: str) -> str:
+def _quote_tokens(value: str):
+    # Keep offsets against the original string so all returned evidence can be
+    # sliced verbatim even when NFKC normalisation changes character length.
+    raw = str(value or '')
+    tokens = []
+    for match in _TOKEN_RE.finditer(raw):
+        token = unicodedata.normalize('NFKC', match.group(0)).casefold()
+        token = token.replace('’', "'").replace('‘', "'")
+        tokens.append((token, match.start(), match.end()))
+    return tokens
+
+
+def _resolve_source_quote(value: Any, source: str, *, allow_near_match: bool = True) -> tuple[str, str]:
+    """Return a verbatim source excerpt supporting a model-supplied quote.
+
+    Exact token sequences tolerate harmless case and punctuation differences.
+    A conservative lexical fallback handles short model paraphrases, but it
+    returns only text sliced from the original post (never model-authored text).
+    Author residence deliberately requires a direct token match.
+    """
     if not isinstance(value, str):
-        return ''
+        return '', 'missing'
     quote = value.strip()
-    if not quote or len(quote) > 500:
-        return ''
-    return quote if _fold(quote) in _fold(source) else ''
+    if not quote or len(quote) > 500 or not source:
+        return '', 'missing'
+
+    source_tokens = _quote_tokens(source)
+    quote_tokens = _quote_tokens(quote)
+    source_words = [item[0] for item in source_tokens]
+    query_words = [item[0] for item in quote_tokens]
+    if not source_words or not query_words:
+        return '', 'unmatched'
+
+    # Exact word-sequence matching is resilient to punctuation and case changes
+    # while ensuring the evidence displayed to an operator is the source text.
+    width = len(query_words)
+    for start in range(0, len(source_words) - width + 1):
+        if source_words[start:start + width] == query_words:
+            excerpt = source[source_tokens[start][1]:source_tokens[start + width - 1][2]]
+            return excerpt[:500], 'verbatim'
+
+    if not allow_near_match:
+        return '', 'unmatched'
+
+    query_terms = [word for word in query_words if word not in _QUOTE_STOPWORDS and (len(word) > 2 or word.isdigit())]
+    if len(set(query_terms)) < 3:
+        return '', 'unmatched'
+    source_terms = [
+        (word, start, end) for word, start, end in source_tokens
+        if word not in _QUOTE_STOPWORDS and (len(word) > 2 or word.isdigit())
+    ]
+    if not source_terms:
+        return '', 'unmatched'
+
+    from collections import Counter
+    query_counts = Counter(query_terms)
+    best = None
+    min_window = max(3, len(query_terms) - 2)
+    max_window = min(len(source_terms), len(query_terms) + 2)
+    for start in range(len(source_terms)):
+        for size in range(min_window, max_window + 1):
+            end = start + size
+            if end > len(source_terms):
+                break
+            window_counts = Counter(item[0] for item in source_terms[start:end])
+            matched = sum(min(count, window_counts.get(word, 0)) for word, count in query_counts.items())
+            coverage = matched / len(query_terms)
+            precision = matched / size
+            # At least three informative words must align; both the model's
+            # claim and the selected source span need strong lexical overlap.
+            if matched < 3 or coverage < 0.75 or precision < 0.70:
+                continue
+            rank = (coverage * 0.7 + precision * 0.3, -size, matched)
+            if best is None or rank > best[0]:
+                best = (rank, start, end)
+    if best is None:
+        return '', 'unmatched'
+
+    _, start, end = best
+    excerpt = source[source_terms[start][1]:source_terms[end - 1][2]].strip()
+    if not excerpt or len(excerpt) > 500:
+        return '', 'unmatched'
+    return excerpt, 'source_excerpt_match'
+
+
+def _verified_quote(value: Any, source: str, *, allow_near_match: bool = True) -> str:
+    """Compatibility wrapper returning only a source-verified verbatim excerpt."""
+    return _resolve_source_quote(value, source, allow_near_match=allow_near_match)[0]
 
 
 def _matches_any(patterns, value: str) -> bool:
@@ -267,6 +362,61 @@ def _extract_match(patterns, text: str) -> str:
     return ''
 
 
+def _source_excerpt(patterns, source: str, *, max_length: int = 500) -> str:
+    """Extract a short, exact source span matching one of our local evidence rules.
+
+    This is the fallback when a provider leaves an evidence field empty or returns
+    wording that cannot be tied back to the source. The returned text is always
+    sliced from the candidate post; no model-authored paraphrase is stored as evidence.
+    """
+    text = str(source or '')
+    for pattern in patterns:
+        match = pattern.search(text)
+        if not match:
+            continue
+        # Prefer the containing sentence/clause so an operator can understand the
+        # phrase in context, while keeping the excerpt bounded for the dashboard.
+        boundaries = '.!?;\n'
+        left_candidates = [text.rfind(mark, 0, match.start()) for mark in boundaries]
+        left = max(left_candidates, default=-1) + 1
+        right_candidates = [text.find(mark, match.end()) for mark in boundaries]
+        right_candidates = [pos for pos in right_candidates if pos >= 0]
+        right = min(right_candidates) + 1 if right_candidates else len(text)
+        excerpt = text[left:right].strip(' \t\r\n,:-')
+        if excerpt and len(excerpt) <= max_length:
+            return excerpt
+        # Very long social posts may contain a long sentence. Keep a bounded
+        # source excerpt around the matched phrase rather than returning a huge span.
+        start = max(0, match.start() - max_length // 3)
+        end = min(len(text), start + max_length)
+        start = max(0, end - max_length)
+        excerpt = text[start:end].strip()
+        if excerpt:
+            return excerpt
+    return ''
+
+
+def _source_evidence_fallbacks(source: str, service_match: str) -> dict[str, str]:
+    """Find auditable evidence locally when a model omits an evidence quotation.
+
+    These fallbacks are intentionally limited to the same deterministic patterns
+    used by the scoring policy. They do not infer payment, residence or intent from
+    general context and cannot create notification eligibility on their own.
+    """
+    service_pattern = SERVICE_EVIDENCE_PATTERNS.get(service_match)
+    return {
+        'buying_intent': _source_excerpt(COMMERCIAL_BUYING_PATTERNS, source),
+        'service_fit': _source_excerpt([service_pattern], source) if service_pattern else '',
+        'problem_specificity': _source_excerpt([DETAILED_PROBLEM_RE, PROBLEM_SPECIFICITY_RE], source),
+        'willingness_to_pay': (
+            _source_excerpt(PAYMENT_PATTERNS, source)
+            if _has_positive_payment_evidence(source) else ''
+        ),
+        'readiness_urgency': _source_excerpt([READINESS_URGENCY_RE], source),
+        'author_location': _source_excerpt([AUTHOR_LOCATION_RE], source),
+    }
+
+
 def _rules_service(text: str) -> str:
     for service, terms in SERVICE_TERMS.items():
         for term in terms:
@@ -288,7 +438,34 @@ def _normalise(data: dict[str, Any], source: str, *, min_confidence: float = DEF
     raw_quotes = data.get('evidence_quotes', {}) or {}
     if not isinstance(raw_quotes, dict):
         raw_quotes = {}
-    quotes = {key: _verified_quote(raw_quotes.get(key, ''), source) for key in EVIDENCE_KEYS}
+
+    # The model's service label is useful semantic context, but it must be
+    # corroborated by the source. If it is absent or inconsistent, make one
+    # conservative deterministic attempt to identify an explicitly named service.
+    selected_service_pattern = SERVICE_EVIDENCE_PATTERNS.get(service_match)
+    if not selected_service_pattern or not selected_service_pattern.search(source):
+        inferred_service = _rules_service(source)
+        inferred_pattern = SERVICE_EVIDENCE_PATTERNS.get(inferred_service)
+        if inferred_pattern and inferred_pattern.search(source):
+            service_match = inferred_service
+
+    quote_matches = {
+        key: _resolve_source_quote(raw_quotes.get(key, ''), source, allow_near_match=(key != 'author_location'))
+        for key in EVIDENCE_KEYS
+    }
+    quotes = {key: match[0] for key, match in quote_matches.items()}
+    quote_methods = {key: match[1] for key, match in quote_matches.items()}
+
+    # v0.3.10 could recover a paraphrase only when the model had supplied some
+    # text. Gemini/Groq may instead return empty strings for all evidence fields.
+    # In that case a completed review was persisted with a zero score even when
+    # the original post contained clear evidence. Locally extract exact source
+    # spans using the same bounded regex policy before calculating any points.
+    fallbacks = _source_evidence_fallbacks(source, service_match)
+    for key in EVIDENCE_KEYS:
+        if not quotes[key] and fallbacks.get(key):
+            quotes[key] = fallbacks[key]
+            quote_methods[key] = 'source_pattern_match'
 
     raw_confidence = data.get('confidence', 0)
     if isinstance(raw_confidence, bool) or not isinstance(raw_confidence, (int, float)):
@@ -296,18 +473,11 @@ def _normalise(data: dict[str, Any], source: str, *, min_confidence: float = DEF
     else:
         confidence = max(0.0, min(1.0, float(raw_confidence)))
 
-    raw = data.get('score_breakdown', {}) or {}
-    if not isinstance(raw, dict):
-        raw = {}
-    breakdown = {}
-    for key, limit in SCORE_LIMITS.items():
-        value = raw.get(key, 0)
-        # Structured-output providers should return integer scores. Do not coerce
-        # booleans, strings, or floats into trusted score values.
-        if type(value) is not int:
-            breakdown[key] = 0
-        else:
-            breakdown[key] = max(0, min(limit, value))
+    # The model's numeric score suggestions are intentionally ignored. The
+    # application computes every point from validated source evidence so a
+    # provider returning six zeros cannot erase a clearly supported lead, and
+    # a provider returning inflated values cannot bypass the rubric.
+    breakdown = {key: 0 for key in SCORE_LIMITS}
 
     free_exchange = intent == 'free_exchange' or _is_free_exchange(source)
     negative_request = bool(NEGATIVE_REQUEST_RE.search(source))
@@ -334,24 +504,26 @@ def _normalise(data: dict[str, Any], source: str, *, min_confidence: float = DEF
     )
     specific_problem = bool(quotes['problem_specificity'] and DETAILED_PROBLEM_RE.search(quotes['problem_specificity']))
     location_evidence = bool(quotes['author_location'] and AUTHOR_LOCATION_RE.search(quotes['author_location']))
+    urgency_evidence = bool(quotes['readiness_urgency'] and READINESS_URGENCY_RE.search(quotes['readiness_urgency']))
 
-    # Scores are claims, not facts: each component requires its own valid evidence.
-    if not (commercial_quote and commercial_in_source) or free_exchange or negative_request or self_promotion:
-        breakdown['explicit_buying_intent'] = 0
-    if service_match == 'Unclear' or not service_evidence or free_exchange or negative_request or self_promotion:
-        breakdown['service_fit'] = 0
-    if not problem_evidence:
-        breakdown['problem_specificity'] = 0
-    elif not specific_problem:
-        # A project mention such as "my novel" establishes context, not a
-        # detailed manuscript problem. It may receive only limited specificity.
-        breakdown['problem_specificity'] = min(breakdown['problem_specificity'], 5)
-    if not paid_evidence or free_exchange or negative_request or self_promotion:
-        breakdown['willingness_to_pay'] = 0
-    if not (quotes['readiness_urgency'] and READINESS_URGENCY_RE.search(quotes['readiness_urgency'])):
-        breakdown['readiness_urgency'] = 0
-    if not location_evidence:
-        breakdown['target_market_fit'] = 0
+    # Deterministic rubric: validated source evidence, not the model's claimed
+    # component numbers, determines the score. This makes scoring identical
+    # across Gemini, Groq and rules mode.
+    blocked = free_exchange or negative_request or self_promotion
+    if commercial_quote and commercial_in_source and not blocked:
+        breakdown['explicit_buying_intent'] = SCORE_LIMITS['explicit_buying_intent']
+    if service_match != 'Unclear' and service_evidence and not blocked:
+        breakdown['service_fit'] = SCORE_LIMITS['service_fit']
+    if problem_evidence:
+        breakdown['problem_specificity'] = (
+            SCORE_LIMITS['problem_specificity'] if specific_problem else 5
+        )
+    if paid_evidence and not blocked:
+        breakdown['willingness_to_pay'] = SCORE_LIMITS['willingness_to_pay']
+    if urgency_evidence:
+        breakdown['readiness_urgency'] = SCORE_LIMITS['readiness_urgency']
+    if location_evidence:
+        breakdown['target_market_fit'] = SCORE_LIMITS['target_market_fit']
 
     if free_exchange:
         intent = 'free_exchange'
@@ -430,12 +602,58 @@ def _normalise(data: dict[str, Any], source: str, *, min_confidence: float = DEF
     if not notification_eligible and not block_reason:
         block_reason = 'Does not meet all automatic notification safeguards.'
 
+    def explanation(key: str, accepted: bool, reason: str, evidence_key: str | None = None) -> str:
+        if not accepted:
+            return reason
+        source_key = evidence_key or key
+        excerpt = quotes.get(source_key, '')
+        if free_exchange and key in {'service_fit', 'problem_specificity', 'readiness_urgency'}:
+            return f'The source evidence is valid, but this component is capped because the post describes a free or reciprocal exchange: “{excerpt}”.'
+        if key == 'problem_specificity' and breakdown[key] == 5:
+            return f'Only general manuscript/project context is evidenced; this component is capped at 5/15 without a specific problem: “{excerpt}”.'
+        if quote_methods.get(source_key) == 'source_excerpt_match':
+            return f'Model wording was approximate; matched this verbatim source excerpt: “{excerpt}”.'
+        if quote_methods.get(source_key) == 'source_pattern_match':
+            return f'The model omitted usable evidence; a deterministic rule located this exact source excerpt: “{excerpt}”.'
+        return f'Verified in the original post: “{excerpt}”.'
+
+    score_explanations = {
+        'explicit_buying_intent': explanation(
+            'buying_intent', bool(breakdown['explicit_buying_intent']),
+            'No source-verified request to buy or hire a supported professional editorial service.'
+            if not quotes['buying_intent'] else 'The verified excerpt does not establish a positive commercial request, or the request is blocked.'
+        ),
+        'service_fit': explanation(
+            'service_fit', bool(breakdown['service_fit']),
+            'No verified excerpt establishes the selected Second Pair Editorial service.'
+            if service_match != 'Unclear' else 'The model did not identify a supported editorial service.'
+        ),
+        'problem_specificity': explanation(
+            'problem_specificity', bool(breakdown['problem_specificity']),
+            'No source-verified manuscript problem or relevant project context was supplied.'
+        ),
+        'willingness_to_pay': explanation(
+            'willingness_to_pay', bool(breakdown['willingness_to_pay']),
+            'No affirmative, source-verified statement that the author can or intends to pay.'
+        ),
+        'readiness_urgency': explanation(
+            'readiness_urgency', bool(breakdown['readiness_urgency']),
+            'No source-verified deadline, launch date or urgency signal.'
+        ),
+        'target_market_fit': explanation(
+            'author_location', bool(breakdown['target_market_fit']),
+            'No explicit source evidence of the author being based in the supported target markets.',
+            evidence_key='author_location',
+        ),
+    }
+
     return {
         'service_match': service_match,
         'intent': intent,
         'summary': str(data.get('summary', 'AI classification; human review required.'))[:600],
         'score': score,
         'score_breakdown': breakdown,
+        'score_explanations': score_explanations,
         'evidence': source[:12000],
         'evidence_quotes': quotes,
         'confidence': confidence,

@@ -72,7 +72,10 @@ def test_non_verbatim_or_fabricated_quotes_cannot_support_scores():
     assert result['qualification_classification'] != 'qualified_lead'
     assert result['notification_eligible'] is False
     assert result['score_breakdown']['explicit_buying_intent'] == 0
-    assert result['score_breakdown']['service_fit'] == 0
+    # The fabricated developmental-editor quote is rejected, but the local
+    # source fallback independently finds the real beta-reader phrase.
+    assert result['score_breakdown']['service_fit'] == 25
+    assert result['evidence_quotes']['service_fit'] in text
 
 
 def test_low_confidence_result_is_not_auto_notified_even_with_strong_quotes():
@@ -325,5 +328,90 @@ def test_paraphrased_residence_is_not_accepted_as_location_evidence():
     result_data = _model_result(text)
     result_data['evidence_quotes']['author_location'] = 'The author lives in Canada.'
     result = normalise_qualification(result_data, text)
-    assert result['score_breakdown']['target_market_fit'] == 0
-    assert 'No explicit source evidence' in result['score_explanations']['target_market_fit']
+    # The paraphrase itself is rejected, then the local exact-pattern fallback
+    # recovers the actual author-residence wording from the source post.
+    assert result['score_breakdown']['target_market_fit'] == 5
+    assert result['evidence_quotes']['author_location'] in text
+
+
+def test_empty_model_evidence_is_recovered_from_source_patterns_instead_of_zeroing_score():
+    text = (
+        "I am seeking a paid beta reader because my novel's middle is dragging; "
+        "I can spend $300, plan to publish next month, and I am based in Canada."
+    )
+    data = _model_result(text, confidence=0.95)
+    data['evidence_quotes'] = {key: '' for key in (
+        'buying_intent', 'service_fit', 'problem_specificity',
+        'willingness_to_pay', 'readiness_urgency', 'author_location',
+    )}
+    data['score_breakdown'] = {key: 0 for key in data['score_breakdown']}
+
+    result = normalise_qualification(data, text)
+
+    assert result['score'] == 100
+    assert result['qualification_classification'] == 'qualified_lead'
+    assert result['notification_eligible'] is True
+    assert result['evidence_quotes']['buying_intent'] in text
+    assert result['evidence_quotes']['service_fit'] in text
+    assert result['evidence_quotes']['problem_specificity'] in text
+    assert result['evidence_quotes']['willingness_to_pay'] in text
+    assert result['evidence_quotes']['readiness_urgency'] in text
+    assert result['evidence_quotes']['author_location'] in text
+    assert all('deterministic rule located' in reason for reason in result['score_explanations'].values())
+
+
+def test_empty_model_evidence_still_does_not_turn_free_exchange_into_paid_lead():
+    text = 'I need a free beta reader for my novel and can swap reads in return.'
+    data = _model_result(text)
+    data['evidence_quotes'] = {key: '' for key in (
+        'buying_intent', 'service_fit', 'problem_specificity',
+        'willingness_to_pay', 'readiness_urgency', 'author_location',
+    )}
+    result = normalise_qualification(data, text)
+    assert result['intent'] == 'free_exchange'
+    assert result['qualification_classification'] == 'not_qualified'
+    assert result['notification_eligible'] is False
+    assert result['score_breakdown']['explicit_buying_intent'] == 0
+    assert result['score_breakdown']['willingness_to_pay'] == 0
+
+
+def test_empty_model_evidence_recovers_conflicting_beta_feedback_as_potential_client():
+    text = "My beta readers disagree about the ending, and I don't know what to revise."
+    data = _model_result(text, intent='unclear')
+    data['service_match'] = 'Manuscript Diagnostic'
+    data['evidence_quotes'] = {key: '' for key in (
+        'buying_intent', 'service_fit', 'problem_specificity',
+        'willingness_to_pay', 'readiness_urgency', 'author_location',
+    )}
+    result = normalise_qualification(data, text)
+    assert result['service_match'] == 'Manuscript Diagnostic'
+    assert result['score'] > 0
+    assert result['qualification_classification'] == 'potential_client'
+    assert result['notification_eligible'] is False
+
+
+def test_empty_model_evidence_does_not_infer_buying_intent_from_general_writing_discussion():
+    text = 'I enjoy writing fantasy novels and talking about characters with other authors.'
+    data = _model_result(text, intent='unclear')
+    data['evidence_quotes'] = {key: '' for key in (
+        'buying_intent', 'service_fit', 'problem_specificity',
+        'willingness_to_pay', 'readiness_urgency', 'author_location',
+    )}
+    result = normalise_qualification(data, text)
+    assert result['score'] == 0
+    assert result['qualification_classification'] == 'not_qualified'
+    assert result['notification_eligible'] is False
+
+
+def test_empty_evidence_and_unclear_service_label_infer_only_a_source_supported_service():
+    text = 'I am seeking a paid beta reader for my novel because the middle is dragging.'
+    data = _model_result(text, confidence=0.95)
+    data['service_match'] = 'Unclear'
+    data['evidence_quotes'] = {key: '' for key in (
+        'buying_intent', 'service_fit', 'problem_specificity',
+        'willingness_to_pay', 'readiness_urgency', 'author_location',
+    )}
+    result = normalise_qualification(data, text)
+    assert result['service_match'] == 'Beta Reading'
+    assert result['score'] >= 70
+    assert result['qualification_classification'] == 'qualified_lead'

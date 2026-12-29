@@ -1,13 +1,13 @@
-# Second Pair Editorial Lead Finder — v0.3.9
+# Second Pair Editorial Lead Finder — v0.3.11
 
 A conservative, public-post-only lead discovery application. It discovers potentially relevant public Facebook posts through Google search, verifies public accessibility, applies date eligibility, and queues eligible posts for controlled AI qualification. It does not contact Facebook users.
 
-## v0.3.9 operating model
+## v0.3.11 operating model
 
 - **Discovery schedule:** runs the first `SEARCH_QUERY_LIMIT` configured search templates across the configured countries at **12:00 UTC** and **21:00 UTC** every day. The dashboard exposes the full query catalogue for manual selection.
 - **Persistent qualification queue:** every candidate must pass public-access verification and date eligibility before it can be queued. Post text and job state are stored in SQLite.
 - **AI batches:** the worker sends up to **five candidates in one AI API request**. A batch starts every **five minutes** while the scheduler is running and queued work is available.
-- **Provider selection:** `AI_PROVIDER=gemini`, `groq`, or `rules`. Gemini and Groq use the same prompt, result schema, score normalisation and 100-point scoring rubric.
+- **Provider selection:** `AI_PROVIDER=gemini`, `groq`, or `rules`. Gemini and Groq use the same prompt, result schema, source-evidence resolver and deterministic 100-point scoring rubric. The provider-suggested numeric score is ignored.
 - **Recovery:** queued work survives process restarts. Expired processing leases are recovered. Failed requests retry with exponential backoff, honouring `Retry-After` when supplied. Each candidate result is matched by its queue job ID, so one missing result does not misassign another lead's score.
 - **Single-flight worker:** a SQLite lease prevents concurrent worker instances from processing overlapping batches. Scheduler execution markers prevent duplicate scheduled slots.
 - **Notification recovery:** qualification is saved before Telegram delivery. A failed Telegram notification does not rerun AI qualification; it remains pending and is retried during a later worker cycle.
@@ -25,10 +25,10 @@ A conservative, public-post-only lead discovery application. It discovers potent
 - A successful HTTP response alone does not establish public accessibility. The final URL must identify an individual Facebook content item (supported post/permalink/video/reel/photo formats), and identifiable public post metadata and content are required. Group landing pages are rejected; unknown URL formats remain pending.
 - Only HTTPS Facebook URLs are accepted. No cookies, Facebook credentials, browser profiles, login flows, group joins, private APIs, or access-control bypasses are used.
 - Only candidates with `status=PASS` and verified public accessibility are enqueued. This preserves the public-access and date gates before AI analysis.
-- The score uses the existing rubric: buying intent 30, service fit 25, problem specificity 15, willingness to pay 15, readiness/urgency 10, evidenced target-market fit 5. Every scored component requires an exact, verbatim source quote. Free/unpaid exchanges are excluded from automatic notifications and remain capped at 35. The model cannot infer location from search country.
+- The score uses the rubric: buying intent 30, service fit 25, problem specificity 15, willingness to pay 15, readiness/urgency 10, evidenced target-market fit 5. The application ignores model-supplied component numbers and assigns points only after evidence validation. Evidence quotes are resolved to verbatim text from the original post. If a model quote is empty or cannot be matched, deterministic source-pattern fallbacks can locate a bounded exact excerpt from the original post; the model cannot invent evidence. Author residence still requires an explicit source match. Free/unpaid exchanges are excluded from automatic notifications and remain capped at 35. The model cannot infer location from search country.
 - Automatic notifications require all safeguards: an explicit commercial request for a supported editorial service, exact source evidence for the buying and service-fit claims, a score at or above `MIN_LEAD_SCORE`, confidence at or above `AI_MIN_CONFIDENCE` (0.65 by default), public-access verification, and date eligibility. A score alone is never sufficient.
 - Qualifications are classified as **qualified lead**, **potential client**, or **not qualified**. Potential clients require human review and are not automatically notified. Negated requests, explicit free exchanges, and editor self-promotion are excluded. The deterministic `rules` provider applies the same policy and only auto-qualifies clear, high-confidence commercial patterns.
-- Existing qualifications from before v0.3.9 are moved to **manual review** because they do not contain the new evidence quotes; their stored scores and records are preserved, but they are not automatically notified.
+- Existing qualifications from before v0.3.9 are moved to **manual review** because they do not contain the new evidence quotes; their stored scores and records are preserved, but they are not automatically notified. v0.3.10 records a separate qualification-completion timestamp, so a completed review with a score of zero is visibly distinct from a lead that has not yet been reviewed. The dashboard exposes each score component and the reason points were awarded or withheld. In v0.3.11, operators can explicitly queue up to 500 completed zero-score, publicly verified leads with saved source text for re-evaluation under the current policy. Historical scores remain until each new job completes. Requalified records that pass the current notification safeguards may trigger Telegram alerts, so use this action deliberately.
 - Comment counts are not collected or used for eligibility. Historical columns may remain for compatibility.
 
 ## Stack
@@ -200,7 +200,7 @@ The Railway launcher refuses to start if the dashboard token is missing/short or
 
 After deployment:
 
-- Visit `/health` and confirm the response reports version `0.3.9` and qualification policy version `2`.
+- Visit `/health` and confirm the response reports version `0.3.11` and qualification policy version `4`.
 - Open `/` and enter the dashboard token.
 - Confirm the scheduler status changes to **online** after its first heartbeat (normally within one scheduler polling interval).
 - Confirm the SQLite path points to `/app/data/leads.sqlite3` and the volume is mounted at `/app/data`.
@@ -258,6 +258,8 @@ The automated suite mocks external HTTP providers. It does not make live Serper,
 
 ## Version history
 
+- **v0.3.11** — Recovers missing model evidence quotes directly from bounded deterministic patterns in the original post; adds manual re-evaluation for completed zero-score records; fixes the dashboard stylesheet asset; adds live score/review status refresh and requalification visibility.
+- **v0.3.10** — Computes deterministic evidence-backed scores; recovers short paraphrased quotes to verbatim source excerpts; persists score explanations and explicit review completion; exposes the score breakdown in the dashboard.
 - **v0.3.9** — Hardens individual Facebook post verification; adds verbatim evidence quotes, evidence-bounded score normalisation, commercial-intent and free/negative/self-promotion safeguards, three lead classifications, confidence-aware notification gates, legacy manual-review migration, and qualification provider/model/prompt traceability.
 - **v0.3.8** — Sorts the recent-leads table by original discovery time, displays local discovery timestamps and adds 25-lead server-side pagination with filtered totals.
 - **v0.3.7** — Adds multiple Telegram notification recipients with per-recipient delivery tracking.

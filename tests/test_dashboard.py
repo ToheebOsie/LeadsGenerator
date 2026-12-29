@@ -8,6 +8,8 @@ from leadfinder.db import LeadDB
 def _settings(tmp_path, token='test-dashboard-token'):
     return SimpleNamespace(
         database_path=str(tmp_path / 'dashboard.sqlite3'),
+        max_post_age_days=30,
+        search_provider='serper',
         dashboard_api_token=token,
         search_schedule_utc=('12:00', '21:00'),
         search_countries=('us', 'gb', 'ca', 'au'),
@@ -34,6 +36,10 @@ def test_dashboard_root_serves_operator_ui():
     assert 'View breakdown' in js.text
     assert 'score_explanations' in js.text
     assert 'qualification_review_status' in js.text
+    assert 'Recheck queued' in js.text
+    css = client.get('/static/dashboard.css')
+    assert '.score-inspector' in css.text
+    assert '(() =>' not in css.text
 
 
 def test_admin_routes_require_dashboard_token(tmp_path, monkeypatch):
@@ -44,6 +50,9 @@ def test_admin_routes_require_dashboard_token(tmp_path, monkeypatch):
     response = client.get('/admin/overview', headers={'X-Admin-Token': 'test-dashboard-token'})
     assert response.status_code == 200
     assert response.json()['qualification']['provider'] == 'gemini'
+    health = client.get('/health').json()
+    assert health['version'] == '0.3.11'
+    assert health['qualification_policy_version'] == '4'
 
 
 def test_manual_search_is_persisted_and_country_query_selection_validated(tmp_path, monkeypatch):
@@ -257,3 +266,31 @@ def test_admin_leads_api_exposes_score_breakdown_and_completed_zero_score(tmp_pa
     assert lead['qualification_review_status'] == 'completed'
     assert lead['qualification_completed_at']
     assert json.loads(lead['score_explanations']) == explanations
+
+
+def test_admin_can_queue_completed_zero_score_leads_for_requalification(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    from leadfinder.models import SearchCandidate, Verification
+
+    monkeypatch.setattr(dashboard, 'settings', _settings(tmp_path))
+    db = LeadDB(str(tmp_path / 'dashboard.sqlite3'))
+    url = 'https://www.facebook.com/posts/dashboard-zero-recheck'
+    text = 'I am seeking a paid beta reader for my novel.'
+    db.upsert(SearchCandidate(url, title='Zero score lead'), Verification(
+        'PASS', True, False, False, None, 'eligible', text,
+    ), now=datetime(2026, 12, 29, 12, tzinfo=timezone.utc))
+    db.save_qualification(url, {
+        'service_match': 'Unclear', 'intent': 'unclear', 'summary': 'Old zero score',
+        'evidence': text, 'score': 0, 'score_breakdown': {}, 'score_explanations': {},
+        'confidence': 0.9, 'qualification_classification': 'not_qualified',
+        'notification_eligible': False, 'qualification_review_required': False,
+        'qualification_block_reason': 'Old policy result',
+    })
+
+    client = TestClient(dashboard.app)
+    headers = {'X-Admin-Token': 'test-dashboard-token'}
+    response = client.post('/admin/leads/requalify-zero-scores', headers=headers, json={})
+    assert response.status_code == 200
+    assert response.json()['queued'] == 1
+    assert client.get('/admin/leads', headers=headers).json()['leads'][0]['qualification_job_status'] == 'QUEUED'
+    assert client.post('/admin/leads/requalify-zero-scores', headers=headers, json={}).json()['queued'] == 0

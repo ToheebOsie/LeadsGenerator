@@ -21,6 +21,7 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS leads(
  evidence TEXT,
  lead_score INTEGER,
  score_breakdown TEXT,
+ score_explanations TEXT,
  confidence REAL,
  evidence_quotes TEXT,
  qualification_classification TEXT,
@@ -30,6 +31,7 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS leads(
  qualification_provider TEXT,
  qualification_model TEXT,
  qualification_prompt_version TEXT,
+ qualification_completed_at TEXT,
  status TEXT NOT NULL,
  rejection_reason TEXT,
  first_seen_at TEXT NOT NULL,
@@ -163,6 +165,8 @@ MIGRATIONS = {
     "source_country": "ALTER TABLE leads ADD COLUMN source_country TEXT",
     "confidence": "ALTER TABLE leads ADD COLUMN confidence REAL",
     "score_breakdown": "ALTER TABLE leads ADD COLUMN score_breakdown TEXT",
+    "score_explanations": "ALTER TABLE leads ADD COLUMN score_explanations TEXT",
+    "qualification_completed_at": "ALTER TABLE leads ADD COLUMN qualification_completed_at TEXT",
     "verification_http_status": "ALTER TABLE leads ADD COLUMN verification_http_status INTEGER",
     "verification_requested_url": "ALTER TABLE leads ADD COLUMN verification_requested_url TEXT",
     "verification_final_url": "ALTER TABLE leads ADD COLUMN verification_final_url TEXT",
@@ -220,6 +224,12 @@ class LeadDB:
                        'Legacy qualification predates evidence-backed notification safeguards; review manually.'
                    )
                WHERE lead_score IS NOT NULL AND qualification_classification IS NULL"""
+        )
+        # A stored score (including numeric zero) means qualification completed.
+        # Backfill the new explicit timestamp for records created before v0.3.10.
+        self.conn.execute(
+            """UPDATE leads SET qualification_completed_at=last_checked_at
+               WHERE lead_score IS NOT NULL AND qualification_completed_at IS NULL"""
         )
         self.conn.commit()
 
@@ -312,6 +322,13 @@ class LeadDB:
                 search_result_date=excluded.search_result_date""",
             values,
         )
+        if qualification.get("score") is not None:
+            self.conn.execute(
+                """UPDATE leads SET score_explanations=COALESCE(?,score_explanations),
+                   qualification_completed_at=COALESCE(qualification_completed_at,?)
+                   WHERE post_url=?""",
+                (json.dumps(qualification.get("score_explanations", {})), current.isoformat(), candidate.url),
+            )
         self.conn.commit()
 
     def should_notify(self, url):
@@ -481,15 +498,17 @@ class LeadDB:
             and classification == 'qualified_lead'
             and not review_required
         )
+        completed_at = datetime.now(timezone.utc).isoformat()
         self.conn.execute(
             """UPDATE leads SET service_match=?,intent=?,summary=?,evidence=?,lead_score=?,
-               score_breakdown=?,confidence=?,evidence_quotes=?,qualification_classification=?,
+               score_breakdown=?,score_explanations=?,confidence=?,evidence_quotes=?,qualification_classification=?,
                notification_eligible=?,qualification_review_required=?,qualification_block_reason=?,
                qualification_provider=?,qualification_model=?,qualification_prompt_version=?,
-               last_checked_at=? WHERE post_url=?""",
+               qualification_completed_at=?,last_checked_at=? WHERE post_url=?""",
             (qualification.get('service_match'), qualification.get('intent'),
              qualification.get('summary'), qualification.get('evidence'),
              qualification.get('score'), json.dumps(qualification.get('score_breakdown', {})),
+             json.dumps(qualification.get('score_explanations', {})),
              qualification.get('confidence'), json.dumps(qualification.get('evidence_quotes', {})),
              classification,
              int(notification_eligible),
@@ -497,7 +516,7 @@ class LeadDB:
              qualification.get('qualification_block_reason'),
              qualification.get('qualification_provider'), qualification.get('qualification_model'),
              qualification.get('qualification_prompt_version'),
-             datetime.now(timezone.utc).isoformat(), url),
+             completed_at, completed_at, url),
         )
         self.conn.commit()
 
@@ -798,6 +817,70 @@ class LeadDB:
         row = self.conn.execute('SELECT value FROM operational_settings WHERE key=?', (key,)).fetchone()
         return row['value'] if row else default
 
+    def requeue_zero_score_qualifications(self, limit=500, now=None):
+        """Re-evaluate completed zero-score reviews using the current scoring policy.
+
+        Only publicly accessible, date-eligible PASS leads with saved original post
+        text are eligible. The existing score is retained until the new job completes;
+        review/notification flags are disabled while the job is queued or processing.
+        """
+        current = _as_utc(now or datetime.now(timezone.utc))
+        current_text = current.isoformat()
+        safe_limit = max(1, min(int(limit), 500))
+        self.conn.execute('BEGIN IMMEDIATE')
+        try:
+            rows = self.conn.execute(
+                """SELECT l.post_url,l.evidence,l.first_seen_at
+                   FROM leads l
+                   WHERE l.status='PASS' AND l.public_access_verified=1
+                     AND l.lead_score=0 AND l.qualification_completed_at IS NOT NULL
+                     AND l.notified_at IS NULL
+                     AND COALESCE(l.qualification_prompt_version,'')<>'4'
+                     AND l.evidence IS NOT NULL AND LENGTH(TRIM(l.evidence))>0
+                     AND NOT EXISTS (
+                         SELECT 1 FROM qualification_jobs q
+                         WHERE q.post_url=l.post_url AND q.status IN ('QUEUED','PROCESSING')
+                     )
+                   ORDER BY l.first_seen_at DESC,l.id DESC LIMIT ?""",
+                (safe_limit,),
+            ).fetchall()
+            queued = 0
+            for row in rows:
+                cursor = self.conn.execute(
+                    """INSERT INTO qualification_jobs(
+                           post_url,post_text,status,attempt_count,next_attempt_at,
+                           created_at,updated_at,locked_until,last_error,completed_at
+                       ) VALUES(?,?,'QUEUED',0,?,?,?,NULL,NULL,NULL)
+                       ON CONFLICT(post_url) DO UPDATE SET
+                           post_text=excluded.post_text,status='QUEUED',attempt_count=0,
+                           next_attempt_at=excluded.next_attempt_at,locked_until=NULL,
+                           last_error=NULL,updated_at=excluded.updated_at,completed_at=NULL
+                       WHERE qualification_jobs.status NOT IN ('QUEUED','PROCESSING')""",
+                    (row['post_url'], row['evidence'], current_text, current_text, current_text),
+                )
+                if cursor.rowcount != 1:
+                    continue
+                self.conn.execute(
+                    """UPDATE leads SET qualification_classification='manual_review',
+                       notification_eligible=0,qualification_review_required=1,
+                       qualification_block_reason='Requalification queued to recalculate a previous zero score.',
+                       qualification_completed_at=NULL
+                       WHERE post_url=?""",
+                    (row['post_url'],),
+                )
+                queued += 1
+            if queued:
+                self.record_activity(
+                    'WARNING','qualification.zero_scores_requeued',
+                    'Completed zero-score reviews queued for re-evaluation',
+                    {'queued':queued,'limit':safe_limit},now=current,
+                )
+            self.conn.commit()
+            return queued
+        except Exception:
+            self.conn.rollback()
+            raise
+
     def list_failed_jobs(self, limit=50):
         rows = self.conn.execute(
             """SELECT q.id,q.post_url,q.status,q.attempt_count,q.next_attempt_at,q.last_error,
@@ -853,10 +936,13 @@ class LeadDB:
         params.extend([max(1, min(int(limit), 25)), max(0, int(offset))])
         rows = self.conn.execute(
             f"""SELECT id,post_url,title,snippet,query_id,source_country,post_date,post_age_days,
-                       status,service_match,intent,summary,evidence,lead_score,confidence,
-                       qualification_classification,notification_eligible,
+                       status,service_match,intent,summary,evidence,lead_score,score_breakdown,
+                       score_explanations,confidence,qualification_classification,notification_eligible,
                        qualification_review_required,qualification_block_reason,evidence_quotes,
                        qualification_provider,qualification_model,qualification_prompt_version,
+                       qualification_completed_at,
+                       CASE WHEN qualification_completed_at IS NOT NULL THEN 'completed' ELSE 'pending' END AS qualification_review_status,
+                       (SELECT q.status FROM qualification_jobs q WHERE q.post_url=leads.post_url LIMIT 1) AS qualification_job_status,
                        source_country AS search_country,
                        date_confidence,date_eligibility_basis,notified_at,first_seen_at,
                        first_seen_at AS discovered_at,last_checked_at

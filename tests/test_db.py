@@ -336,3 +336,75 @@ def test_v039_zero_score_migrates_as_completed_review_without_losing_manual_revi
     assert row['notification_eligible'] == 0
     listed = db.list_admin_leads()
     assert listed[0]['qualification_review_status'] == 'completed'
+
+
+def test_completed_zero_score_reviews_can_be_requeued_with_original_post_text(tmp_path):
+    now = datetime(2026, 12, 29, 12, tzinfo=timezone.utc)
+    db = LeadDB(str(tmp_path / 'zero-score-requeue.sqlite3'))
+    url = 'https://www.facebook.com/posts/zero-score-recheck'
+    text = 'I am looking for a professional developmental editor for my novel.'
+    candidate = SearchCandidate(url, title='Previously zero-scored lead', source_country='ca')
+    verification = Verification('PASS', True, False, False, None, 'eligible', text)
+    db.upsert(candidate, verification, now=now)
+    db.save_qualification(url, {
+        'service_match': 'Unclear', 'intent': 'unclear', 'summary': 'Old score result',
+        'evidence': text, 'score': 0, 'score_breakdown': {}, 'score_explanations': {},
+        'confidence': 0.9, 'qualification_classification': 'not_qualified',
+        'notification_eligible': False, 'qualification_review_required': False,
+        'qualification_block_reason': 'Old policy returned no evidence.',
+    })
+
+    assert db.requeue_zero_score_qualifications(limit=500, now=now) == 1
+    row = db.get_lead(url)
+    job = db.conn.execute('SELECT * FROM qualification_jobs WHERE post_url=?', (url,)).fetchone()
+    assert job['status'] == 'QUEUED'
+    assert job['post_text'] == text
+    assert row['lead_score'] == 0  # Historical value is preserved until the new job finishes.
+    assert row['qualification_completed_at'] is None
+    assert row['qualification_classification'] == 'manual_review'
+    assert row['notification_eligible'] == 0
+    assert row['qualification_review_required'] == 1
+    assert db.list_admin_leads()[0]['qualification_job_status'] == 'QUEUED'
+    assert db.requeue_zero_score_qualifications(limit=500, now=now) == 0
+
+    claimed = db.claim_qualification_batch(1, now)
+    assert claimed[0]['post_text'] == text
+    db.save_qualification(url, {
+        'service_match': 'Unclear', 'intent': 'unclear', 'summary': 'Rechecked under policy 4',
+        'evidence': text, 'score': 0, 'score_breakdown': {}, 'score_explanations': {},
+        'confidence': 0.9, 'qualification_classification': 'not_qualified',
+        'notification_eligible': False, 'qualification_review_required': False,
+        'qualification_block_reason': 'No supported service evidence.',
+        'qualification_prompt_version': '4',
+    })
+    db.complete_qualification_job(claimed[0]['id'], now)
+    # A current-policy zero is not repeatedly requeued by the legacy-recovery action.
+    assert db.requeue_zero_score_qualifications(limit=500, now=now) == 0
+
+
+def test_zero_score_requeue_skips_unverified_notified_missing_text_and_active_jobs(tmp_path):
+    now = datetime(2026, 12, 29, 12, tzinfo=timezone.utc)
+    db = LeadDB(str(tmp_path / 'zero-score-requeue-guards.sqlite3'))
+
+    def add(url, text, *, verified=True, notified=False, create_job=False):
+        candidate = SearchCandidate(url, title='Zero score candidate')
+        verification = Verification('PASS' if verified else 'PENDING', verified, False, False, None, 'test', text)
+        db.upsert(candidate, verification, now=now)
+        if create_job:
+            assert db.enqueue_qualification(url, text, now)
+        db.save_qualification(url, {
+            'service_match': 'Unclear', 'intent': 'unclear', 'summary': 'Old score',
+            'evidence': text, 'score': 0, 'score_breakdown': {}, 'confidence': 0.9,
+            'qualification_classification': 'not_qualified', 'notification_eligible': False,
+            'qualification_review_required': False, 'qualification_block_reason': 'Old result',
+        })
+        if notified:
+            db.mark_notified(url, now)
+        return url
+
+    add('https://www.facebook.com/posts/unverified-zero', 'unverified source', verified=False)
+    add('https://www.facebook.com/posts/notified-zero', 'already notified source', notified=True)
+    add('https://www.facebook.com/posts/missing-text-zero', '')
+    add('https://www.facebook.com/posts/active-zero', 'active source', create_job=True)
+
+    assert db.requeue_zero_score_qualifications(limit=500, now=now) == 0

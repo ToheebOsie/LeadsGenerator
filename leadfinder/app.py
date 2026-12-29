@@ -83,7 +83,7 @@ def health():
         'search_countries': list(settings.search_countries),
         'search_provider': settings.search_provider,
         'ai_provider': settings.ai_provider,
-        'qualification_policy_version': '2',
+        'qualification_policy_version': '4',
         'ai_min_confidence': getattr(settings, 'ai_min_confidence', 0.65),
         'search_schedule_utc': list(settings.search_schedule_utc),
         'ai_batch_size': settings.ai_batch_size,
@@ -302,6 +302,23 @@ def admin_leads(
             'total': total,
             'limit': limit,
             'offset': offset,
+        }
+    finally:
+        database.close()
+
+
+@app.post('/admin/leads/requalify-zero-scores', dependencies=[Depends(require_admin)])
+def requalify_zero_score_leads():
+    database = _database()
+    try:
+        queued = database.requeue_zero_score_qualifications(limit=500)
+        return {
+            'queued': queued,
+            'limit': 500,
+            'message': (
+                f'{queued} completed zero-score reviews queued for re-evaluation.'
+                if queued else 'No eligible completed zero-score reviews were found.'
+            ),
         }
     finally:
         database.close()

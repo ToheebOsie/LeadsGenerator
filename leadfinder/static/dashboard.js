@@ -9,6 +9,36 @@
     return body;
   };
   const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[ch]));
+  const parseObject = (value) => {
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+    if (typeof value !== 'string' || !value.trim()) return {};
+    try { const parsed = JSON.parse(value); return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}; }
+    catch (_) { return {}; }
+  };
+  const scoreItems = [
+    ['explicit_buying_intent', 'Buying intent', 30],
+    ['service_fit', 'Service fit', 25],
+    ['problem_specificity', 'Problem specificity', 15],
+    ['willingness_to_pay', 'Willingness to pay', 15],
+    ['readiness_urgency', 'Readiness / urgency', 10],
+    ['target_market_fit', 'Target-market fit', 5],
+  ];
+  const scoreCell = (lead) => {
+    if (lead.qualification_job_status === 'QUEUED' || lead.qualification_job_status === 'PROCESSING') {
+      const label = lead.qualification_job_status === 'PROCESSING' ? 'Recalculating…' : 'Recheck queued';
+      return `<span class="status-tag status-QUEUED">${label}</span>`;
+    }
+    if (lead.lead_score == null || !Number.isFinite(Number(lead.lead_score))) return '—';
+    const score = Number(lead.lead_score);
+    const breakdown = parseObject(lead.score_breakdown);
+    const explanations = parseObject(lead.score_explanations);
+    const rows = scoreItems.map(([key, label, max]) => {
+      const value = Number.isFinite(Number(breakdown[key])) ? Number(breakdown[key]) : 0;
+      const reason = explanations[key] || 'No explanation was stored for this historical qualification.';
+      return `<div class="score-breakdown-item"><div class="score-breakdown-heading"><strong>${esc(label)}</strong><span>${esc(value)} / ${max}</span></div><p>${esc(reason)}</p></div>`;
+    }).join('');
+    return `<details class="score-inspector"><summary><strong>${esc(score)}</strong><span>View breakdown</span></summary><div class="score-inspector-panel"><div class="score-inspector-total">Evidence-backed score <strong>${esc(score)} / 100</strong></div>${rows}</div></details>`;
+  };
   const dt = (value) => {
     if (!value) return '—';
     const date = new Date(value);
@@ -95,9 +125,17 @@
       const classification = lead.qualification_classification || (lead.lead_score == null ? 'awaiting_analysis' : 'manual_review');
       const labels = { qualified_lead:'Qualified lead', potential_client:'Potential client', not_qualified:'Not qualified', manual_review:'Manual review', awaiting_analysis:'Awaiting analysis' };
       const blockReason = lead.qualification_block_reason || (lead.qualification_review_required ? 'Human review required' : '');
-      return `<tr><td><a class="lead-title" target="_blank" rel="noopener" href="${esc(lead.post_url)}">${esc(lead.title || lead.post_url)}</a><span class="lead-sub">${esc(lead.post_url)}</span></td><td><time datetime="${esc(lead.discovered_at || lead.first_seen_at || '')}">${dtFull(lead.discovered_at || lead.first_seen_at)}</time></td><td title="Search region, not verified author residence">${esc((lead.search_country || lead.source_country || '—').toUpperCase())} / ${esc(lead.query_id ? `${lead.query_id} · ${state.queryLabels[lead.query_id] || 'Search'}` : '—')}</td><td><span class="status-tag status-${esc(lead.status)}">${esc(lead.status)}</span></td><td title="${esc(blockReason)}"><span class="status-tag qualification-${esc(classification)}">${esc(labels[classification] || classification)}</span>${lead.qualification_review_required ? '<span class="lead-sub">Review required</span>' : ''}</td><td>${lead.lead_score == null ? '—' : `<strong>${esc(lead.lead_score)}</strong>`}</td><td>${esc(lead.intent || '—')}</td><td>${esc(lead.date_confidence || lead.date_eligibility_basis || '—')}</td></tr>`;
+      const reviewCompleted = lead.qualification_review_status === 'completed' || Boolean(lead.qualification_completed_at);
+      const reviewCell = lead.qualification_job_status === 'PROCESSING'
+        ? '<span class="status-tag status-QUEUED">Rechecking</span>'
+        : lead.qualification_job_status === 'QUEUED'
+          ? '<span class="status-tag status-QUEUED">Recheck queued</span>'
+          : reviewCompleted
+            ? `<span class="status-tag review-completed" title="AI qualification completed ${esc(dtFull(lead.qualification_completed_at))}">Completed</span>`
+            : '<span class="status-tag review-pending">Not reviewed</span>';
+      return `<tr><td><a class="lead-title" target="_blank" rel="noopener" href="${esc(lead.post_url)}">${esc(lead.title || lead.post_url)}</a><span class="lead-sub">${esc(lead.post_url)}</span></td><td><time datetime="${esc(lead.discovered_at || lead.first_seen_at || '')}">${dtFull(lead.discovered_at || lead.first_seen_at)}</time></td><td title="Search region, not verified author residence">${esc((lead.search_country || lead.source_country || '—').toUpperCase())} / ${esc(lead.query_id ? `${lead.query_id} · ${state.queryLabels[lead.query_id] || 'Search'}` : '—')}</td><td><span class="status-tag status-${esc(lead.status)}">${esc(lead.status)}</span></td><td>${reviewCell}</td><td title="${esc(blockReason)}"><span class="status-tag qualification-${esc(classification)}">${esc(labels[classification] || classification)}</span>${lead.qualification_review_required ? '<span class="lead-sub">Review required</span>' : ''}</td><td>${scoreCell(lead)}</td><td>${esc(lead.intent || '—')}</td><td>${esc(lead.date_confidence || lead.date_eligibility_basis || '—')}</td></tr>`;
     }).join('');
-    $('lead-rows').innerHTML = html || '<tr><td colspan="8" class="empty-cell">No matching leads.</td></tr>';
+    $('lead-rows').innerHTML = html || '<tr><td colspan="9" class="empty-cell">No matching leads.</td></tr>';
     state.leadsLoaded = data.leads.length;
     state.leadTotal = Number(data.total ?? data.leads.length);
     const pageCount = Math.max(1, Math.ceil(state.leadTotal / state.leadPageSize));
@@ -115,8 +153,7 @@
   const refresh = async () => {
     if (!state.token) return;
     try {
-      await Promise.all([loadOverview(), loadFailed(), loadActivity()]);
-      if (state.leadsLoaded === 0) await loadLeads(true);
+      await Promise.all([loadOverview(), loadFailed(), loadActivity(), loadLeads()]);
       $('dashboard-content').hidden = false; $('auth-panel').hidden = true;
     } catch (error) {
       if (/token|dashboard access/i.test(error.message) || error.message.includes('401')) {
@@ -182,6 +219,21 @@
   });
   $('refresh-failed').addEventListener('click', loadFailed);
   $('refresh-activity').addEventListener('click', loadActivity);
+  $('requalify-zero-scores').addEventListener('click', async () => {
+    const confirmed = window.confirm('Queue up to 500 completed, zero-score, publicly verified leads with saved source text for a fresh AI review? Existing scores will remain stored until each review finishes. Provider usage may increase; newly qualified results can also trigger Telegram alerts.');
+    if (!confirmed) return;
+    const button = $('requalify-zero-scores');
+    button.disabled = true;
+    try {
+      const result = await api('/admin/leads/requalify-zero-scores', { method:'POST', body:'{}' });
+      toast(result.message || `${result.queued || 0} reviews queued`);
+      await Promise.all([loadLeads(true), loadOverview(), loadActivity()]);
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
   $('lead-status').addEventListener('change', () => loadLeads(true));
   let searchDebounce;
   $('lead-search').addEventListener('input', () => { clearTimeout(searchDebounce); searchDebounce = setTimeout(() => loadLeads(true), 350); });

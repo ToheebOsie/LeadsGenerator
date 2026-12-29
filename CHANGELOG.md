@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.3.11 — Source-evidence fallback and zero-score recovery
+- Fixed the remaining zero-score failure mode: if Gemini/Groq returns empty or unusable evidence quotes, the backend now searches the original post using the deterministic scoring patterns and stores only the exact source excerpt it found.
+- Kept all commercial-intent, negative-request, free-exchange, self-promotion, confidence and notification safeguards in place; empty evidence cannot create a buying signal unless the original post contains the corresponding local pattern.
+- Expanded evidence patterns for explicit budgets and documented problem language such as conflicting beta feedback.
+- Added a token-protected dashboard action to requeue up to 500 completed zero-score reviews with saved source text. Existing scores are preserved until re-evaluation completes; requeued leads are blocked from notification while processing.
+- Added queue-state visibility and periodic refresh so the dashboard displays “Recheck queued” / “Recalculating” rather than a stale zero while a re-review is active.
+- Restored the actual dashboard stylesheet (v0.3.10 accidentally contained a duplicate of the JavaScript bundle in the `.css` file) and added score-inspector and requalification styles.
+- Bumped the qualification policy/prompt version to 4 and added regression tests for empty model quotes, conservative fallback behaviour, old-score requeue and dashboard assets.
+
+## v0.3.10 — Evidence-resolved deterministic scoring and score transparency
+- Replaced dependence on model-supplied numeric component values with a deterministic rubric calculated from source-verified evidence. Providers can no longer zero a supported score or inflate an unsupported one.
+- Added conservative quote resolution: punctuation/case-tolerant exact token matching and high-overlap lexical matching that returns only a verbatim excerpt sliced from the original post. Author-residence evidence still requires a direct match.
+- Added a human-readable reason for every scored component, including why a zero or partial score was assigned.
+- Persisted score explanations and an explicit AI qualification-completion timestamp through additive SQLite migrations.
+- Distinguished AI review completion from commercial qualification outcome in the dashboard; numeric zero remains a completed score, not a missing score.
+- Added expandable score breakdowns showing the six components, caps and source-evidence reasons.
+- Added regression tests for paraphrased provider quotes, valid source evidence with a model score of zero, fabricated quotes with an inflated model score, target-market evidence strictness, database migration/persistence and API/dashboard output.
+
 ## v0.3.9 — Evidence-backed qualification hardening
 - Tightened Facebook verification so only recognised individual-post permalink formats can pass; group/profile/collection pages are rejected and unknown URL forms remain pending.
 - Re-normalised every provider result in the worker and ignored provider-supplied total scores and notification flags.

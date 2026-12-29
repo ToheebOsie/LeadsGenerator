@@ -16,7 +16,7 @@
       </a>
       <div class="topbar-right">
         <span id="scheduler-pill" class="pill neutral"><i></i> Scheduler unknown</span>
-        <span id="version" class="version">v0.3.9</span>
+        <span id="version" class="version">v0.3.11</span>
         <button id="refresh-button" class="button button-quiet" type="button">Refresh</button>
       </div>
     </header>
@@ -97,9 +97,9 @@
         </section>
 
         <section class="panel section-panel">
-          <div class="panel-heading"><div><p class="eyebrow">LEAD PIPELINE</p><h2>Recent leads</h2><p class="muted">Newest discoveries first · timestamps shown in your local timezone.</p></div><div class="lead-filters"><input id="lead-search" type="search" placeholder="Search leads…" aria-label="Search leads"><select id="lead-status" aria-label="Filter lead status"><option value="">All statuses</option><option value="PASS">Eligible</option><option value="PENDING">Pending</option><option value="REJECT">Rejected</option></select></div></div>
-          <div class="table-wrap"><table><thead><tr><th>Lead</th><th>Discovered</th><th>Search region / query</th><th>Eligibility</th><th>Classification</th><th>AI score</th><th>Intent</th><th>Date basis</th></tr></thead><tbody id="lead-rows"><tr><td colspan="8" class="empty-cell">Connect to load leads.</td></tr></tbody></table></div>
-          <p class="footnote">Search region is the Google/Serper query region, not verified author residence. Qualified leads have evidence-backed buying intent; potential clients need human review; not-qualified records are excluded from automatic notifications.</p>
+          <div class="panel-heading"><div><p class="eyebrow">LEAD PIPELINE</p><h2>Recent leads</h2><p class="muted">Newest discoveries first · timestamps shown in your local timezone.</p></div><div class="lead-filters"><input id="lead-search" type="search" placeholder="Search leads…" aria-label="Search leads"><select id="lead-status" aria-label="Filter lead status"><option value="">All statuses</option><option value="PASS">Eligible</option><option value="PENDING">Pending</option><option value="REJECT">Rejected</option></select><button id="requalify-zero-scores" class="button button-quiet" type="button" title="Re-run completed reviews whose stored score is zero">Recheck zero scores</button></div></div>
+          <div class="table-wrap"><table><thead><tr><th>Lead</th><th>Discovered</th><th>Search region / query</th><th>Eligibility</th><th>AI review</th><th>Classification</th><th>AI score</th><th>Intent</th><th>Date basis</th></tr></thead><tbody id="lead-rows"><tr><td colspan="9" class="empty-cell">Connect to load leads.</td></tr></tbody></table></div>
+          <p class="footnote">Search region is the Google/Serper query region, not verified author residence. AI review completion is separate from its commercial outcome. Open an AI score breakdown to inspect each component, the verified source excerpt and why points were or were not awarded. Use “Recheck zero scores” to queue older completed zero-score reviews for one-time re-evaluation under the current scoring policy.</p>
           <div class="table-footer lead-pagination"><div class="lead-pagination-summary"><span id="lead-count" class="muted small">—</span><span id="lead-page-info" class="muted small">Page —</span></div><div class="pagination-controls"><button id="lead-prev" class="button button-quiet" type="button" disabled>Previous</button><button id="lead-next" class="button button-quiet" type="button" disabled>Next</button></div></div>
         </section>
 

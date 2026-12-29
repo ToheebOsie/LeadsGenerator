@@ -342,3 +342,63 @@ def test_worker_persists_recovered_paraphrase_evidence_and_recomputed_score(tmp_
     explanations = json.loads(stored['score_explanations'])
     assert 'Verified in the original post' in explanations['explicit_buying_intent']
     assert notifier.sent[0]['score'] == 85
+
+
+def test_worker_recovers_empty_model_evidence_quotes_from_original_post_and_persists_score(tmp_path, monkeypatch):
+    _settings(monkeypatch)
+    db = LeadDB(str(tmp_path / 'worker-empty-evidence.sqlite3'))
+    now = datetime(2026, 12, 29, 12, tzinfo=timezone.utc)
+    url = 'https://www.facebook.com/posts/worker-empty-evidence'
+    source = (
+        "I am seeking a paid beta reader because my novel's middle is dragging; "
+        "I can pay $250."
+    )
+    db.upsert(SearchCandidate(url, title='Empty evidence quote case'), Verification(
+        'PASS', True, False, False, None, 'eligible', source,
+        date_eligibility_basis='google_search_filter', date_confidence='provisional',
+    ), now=now)
+    # Simulate the v0.3.10 historical zero-score row, then exercise the operator
+    # recovery queue rather than simply inserting a brand-new job.
+    db.save_qualification(url, {
+        'service_match': 'Unclear', 'intent': 'unclear', 'summary': 'Historical zero score',
+        'evidence': source, 'score': 0, 'score_breakdown': {}, 'score_explanations': {},
+        'confidence': 0.95, 'qualification_classification': 'not_qualified',
+        'notification_eligible': False, 'qualification_review_required': False,
+        'qualification_block_reason': 'Historical scoring result.',
+        'qualification_prompt_version': '3',
+    })
+    assert db.requeue_zero_score_qualifications(limit=500, now=now) == 1
+
+    class EmptyEvidenceProvider:
+        def qualify_batch(self, candidates):
+            item = candidates[0]
+            return {item['candidate_id']: {
+                'service_match': 'Beta Reading',
+                'intent': 'explicit_request',
+                'summary': 'The author is seeking paid beta reading.',
+                'score_breakdown': {key: 0 for key in (
+                    'explicit_buying_intent', 'service_fit', 'problem_specificity',
+                    'willingness_to_pay', 'readiness_urgency', 'target_market_fit',
+                )},
+                'evidence_quotes': {key: '' for key in (
+                    'buying_intent', 'service_fit', 'problem_specificity',
+                    'willingness_to_pay', 'readiness_urgency', 'author_location',
+                )},
+                'confidence': 0.95,
+            }}
+
+    notifier = FakeNotifier()
+    result = worker.process_qualification_batch(db, EmptyEvidenceProvider(), notifier, now)
+    stored = db.get_lead(url)
+
+    assert result['completed'] == 1
+    assert stored['lead_score'] == 85
+    assert stored['qualification_classification'] == 'qualified_lead'
+    assert stored['notification_eligible'] == 1
+    assert stored['qualification_completed_at'] is not None
+    assert stored['qualification_prompt_version'] == '4'
+    assert notifier.sent and notifier.sent[0]['score'] == 85
+    import json
+    explanations = json.loads(stored['score_explanations'])
+    assert 'deterministic rule located' in explanations['explicit_buying_intent']
+    assert json.loads(stored['evidence_quotes'])['buying_intent'] in source
