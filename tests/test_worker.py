@@ -288,3 +288,57 @@ def test_worker_rechecks_and_blocks_provider_claim_for_free_exchange(tmp_path, m
     assert stored['qualification_block_reason'].startswith('Free, unpaid')
     assert db.list_pending_notifications(60) == []
     assert notifier.sent == []
+
+
+def test_worker_persists_recovered_paraphrase_evidence_and_recomputed_score(tmp_path, monkeypatch):
+    import json
+    from leadfinder.qualify import _parse_results
+
+    _settings(monkeypatch)
+    db = LeadDB(str(tmp_path / 'evidence-recovery-worker.sqlite3'))
+    now = datetime(2026, 12, 29, 12, tzinfo=timezone.utc)
+    url = 'https://www.facebook.com/posts/paraphrased-evidence'
+    source = "I am seeking a paid beta reader because my novel’s middle is dragging; I can pay $250."
+    db.upsert(SearchCandidate(url, title='Paraphrased evidence case'), Verification(
+        'PASS', True, False, False, None, 'eligible', source,
+        date_eligibility_basis='google_search_filter', date_confidence='provisional',
+    ), now=now)
+    db.enqueue_qualification(url, source, now)
+
+    class ParaphrasedProvider:
+        def qualify_batch(self, candidates):
+            return _parse_results({'results': [{
+                'candidate_id': candidates[0]['candidate_id'],
+                'service_match': 'Beta Reading',
+                'intent': 'explicit_request',
+                'summary': 'The author seeks paid beta reading.',
+                'score_breakdown': {
+                    'explicit_buying_intent': 0, 'service_fit': 0,
+                    'problem_specificity': 0, 'willingness_to_pay': 0,
+                    'readiness_urgency': 0, 'target_market_fit': 0,
+                },
+                'evidence_quotes': {
+                    'buying_intent': 'The author is seeking a paid beta reader.',
+                    'service_fit': 'beta reader',
+                    'problem_specificity': "The novel's middle is dragging.",
+                    'willingness_to_pay': 'I can pay $250.',
+                    'readiness_urgency': '',
+                    'author_location': '',
+                },
+                'confidence': 0.95,
+            }]}, candidates)
+
+    notifier = FakeNotifier()
+    result = worker.process_qualification_batch(db, ParaphrasedProvider(), notifier, now)
+    stored = db.get_lead(url)
+
+    assert result['completed'] == 1
+    assert result['notifications_sent'] == 1
+    assert stored['lead_score'] == 85
+    assert stored['qualification_classification'] == 'qualified_lead'
+    assert stored['qualification_completed_at'] is not None
+    assert stored['notification_eligible'] == 1
+    assert json.loads(stored['evidence_quotes'])['buying_intent'] == 'seeking a paid beta reader'
+    explanations = json.loads(stored['score_explanations'])
+    assert 'Verified in the original post' in explanations['explicit_buying_intent']
+    assert notifier.sent[0]['score'] == 85

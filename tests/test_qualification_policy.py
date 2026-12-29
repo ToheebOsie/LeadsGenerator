@@ -167,10 +167,12 @@ def test_non_integer_scores_and_boolean_confidence_are_not_trusted():
     }
     result = normalise_qualification(result_data, text)
     assert result['confidence'] == 0.0
-    assert result['score_breakdown']['explicit_buying_intent'] == 0
-    assert result['score_breakdown']['service_fit'] == 0
-    assert result['score_breakdown']['problem_specificity'] == 0
+    # Malformed provider numbers are ignored; source evidence sets the local score.
+    assert result['score_breakdown']['explicit_buying_intent'] == 30
+    assert result['score_breakdown']['service_fit'] == 25
+    assert result['score_breakdown']['problem_specificity'] == 15
     assert result['score_breakdown']['willingness_to_pay'] == 0
+    assert result['score'] == 70
     assert result['notification_eligible'] is False
 
 
@@ -256,3 +258,72 @@ def test_specific_story_problem_can_receive_full_problem_specificity():
     result_data['evidence_quotes']['problem_specificity'] = "my novel's middle is dragging"
     result = normalise_qualification(result_data, text)
     assert result['score_breakdown']['problem_specificity'] == 15
+
+
+def test_paraphrased_model_quotes_resolve_to_verbatim_source_and_do_not_zero_score():
+    text = "I am seeking a paid beta reader because my novel’s middle is dragging; I am based in Canada and plan to publish next month."
+    result_data = _model_result(text)
+    result_data['score_breakdown'] = {key: 0 for key in (
+        'explicit_buying_intent', 'service_fit', 'problem_specificity',
+        'willingness_to_pay', 'readiness_urgency', 'target_market_fit',
+    )}
+    result_data['evidence_quotes'] = {
+        'buying_intent': 'The author is seeking a paid beta reader.',
+        'service_fit': 'paid beta reader',
+        'problem_specificity': "The novel's middle is dragging.",
+        'willingness_to_pay': '',
+        'readiness_urgency': 'The author plans to publish next month.',
+        'author_location': 'I am based in Canada',
+    }
+
+    result = normalise_qualification(result_data, text)
+
+    assert result['score'] == 85
+    assert result['qualification_classification'] == 'qualified_lead'
+    assert result['notification_eligible'] is True
+    assert result['evidence_quotes']['buying_intent'] == 'seeking a paid beta reader'
+    assert result['evidence_quotes']['problem_specificity'] == 'novel’s middle is dragging'
+    assert result['score_explanations']['explicit_buying_intent'].startswith('Model wording was approximate')
+    assert result['score_explanations']['problem_specificity'].startswith('Model wording was approximate')
+    assert result['score_explanations']['target_market_fit'].startswith('Verified in the original post')
+
+
+def test_model_cannot_zero_valid_source_supported_score_components():
+    text = 'I am seeking a paid beta reader because my novel is not engaging.'
+    result_data = _model_result(text)
+    result_data['score_breakdown'] = {key: 0 for key in (
+        'explicit_buying_intent', 'service_fit', 'problem_specificity',
+        'willingness_to_pay', 'readiness_urgency', 'target_market_fit',
+    )}
+    result_data['evidence_quotes']['problem_specificity'] = 'my novel is not engaging'
+    result = normalise_qualification(result_data, text)
+    assert result['score_breakdown']['explicit_buying_intent'] == 30
+    assert result['score_breakdown']['service_fit'] == 25
+    assert result['score_breakdown']['problem_specificity'] == 15
+    assert result['score'] == 70
+
+
+def test_model_cannot_inflate_score_without_verifiable_evidence():
+    text = 'I enjoy writing fantasy and discussing books with other authors.'
+    result_data = _model_result(text)
+    result_data['score_breakdown'] = {key: limit for key, limit in {
+        'explicit_buying_intent': 30, 'service_fit': 25, 'problem_specificity': 15,
+        'willingness_to_pay': 15, 'readiness_urgency': 10, 'target_market_fit': 5,
+    }.items()}
+    result_data['evidence_quotes'] = {key: 'I am seeking paid editorial help in Canada next month' for key in (
+        'buying_intent', 'service_fit', 'problem_specificity',
+        'willingness_to_pay', 'readiness_urgency', 'author_location',
+    )}
+    result = normalise_qualification(result_data, text)
+    assert result['score'] == 0
+    assert all(value == 0 for value in result['score_breakdown'].values())
+    assert all(result['score_explanations'].values())
+
+
+def test_paraphrased_residence_is_not_accepted_as_location_evidence():
+    text = 'I am based in Canada and seeking a paid beta reader for my novel.'
+    result_data = _model_result(text)
+    result_data['evidence_quotes']['author_location'] = 'The author lives in Canada.'
+    result = normalise_qualification(result_data, text)
+    assert result['score_breakdown']['target_market_fit'] == 0
+    assert 'No explicit source evidence' in result['score_explanations']['target_market_fit']

@@ -51,8 +51,8 @@ def test_groq_sends_one_structured_request_for_batch_and_maps_candidate_ids():
     ])
     assert set(result) == {'job-1', 'job-2'}
     assert result['job-1']['service_match'] == 'Beta Reading'
-    assert result['job-1']['score'] == 86
-    assert result['job-1']['score_breakdown']['service_fit'] == 24
+    assert result['job-1']['score'] == 100
+    assert result['job-1']['score_breakdown']['service_fit'] == 25
     assert result['job-1']['confidence'] == 0.91
     assert 'paid beta reader' in result['job-1']['evidence']
 
@@ -88,7 +88,7 @@ def test_gemini_uses_native_structured_output_and_maps_candidate_ids():
         ]}}]})
     qualifier = GeminiQualifier('gemini-test', client=httpx.Client(transport=httpx.MockTransport(handler)))
     results = qualifier.qualify_batch([{'candidate_id': '42', 'post_text': "Seeking a paid beta reader because my novel's middle is dragging; I can pay $300; I am based in Canada and plan to publish next month."}])
-    assert results['42']['score'] == 86
+    assert results['42']['score'] == 100
 
 
 def test_gemini_requires_key():

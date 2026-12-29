@@ -29,7 +29,11 @@ def test_dashboard_root_serves_operator_ui():
     assert response.status_code == 200
     assert 'Lead discovery, under control.' in response.text
     assert client.get('/static/dashboard.css').status_code == 200
-    assert client.get('/static/dashboard.js').status_code == 200
+    js = client.get('/static/dashboard.js')
+    assert js.status_code == 200
+    assert 'View breakdown' in js.text
+    assert 'score_explanations' in js.text
+    assert 'qualification_review_status' in js.text
 
 
 def test_admin_routes_require_dashboard_token(tmp_path, monkeypatch):
@@ -217,3 +221,39 @@ def test_admin_leads_api_caps_page_size_at_25(tmp_path, monkeypatch):
 
     response = client.get('/admin/leads?limit=30', headers=headers)
     assert response.status_code == 422
+
+
+def test_admin_leads_api_exposes_score_breakdown_and_completed_zero_score(tmp_path, monkeypatch):
+    import json
+    from datetime import datetime, timezone
+    from leadfinder.models import SearchCandidate, Verification
+
+    monkeypatch.setattr(dashboard, 'settings', _settings(tmp_path))
+    db = LeadDB(str(tmp_path / 'dashboard.sqlite3'))
+    url = 'https://www.facebook.com/posts/dashboard-zero-score'
+    db.upsert(
+        SearchCandidate(url, title='Reviewed, but not qualified'),
+        Verification('PASS', True, False, False, None, 'eligible', 'General writing discussion.'),
+        now=datetime(2026, 12, 29, 11, tzinfo=timezone.utc),
+    )
+    explanations = {'explicit_buying_intent': 'No commercial request in the source.'}
+    db.save_qualification(url, {
+        'service_match': 'Unclear', 'intent': 'unclear', 'summary': 'No relevant request.',
+        'evidence': 'General writing discussion.', 'score': 0,
+        'score_breakdown': {'explicit_buying_intent': 0, 'service_fit': 0},
+        'score_explanations': explanations, 'evidence_quotes': {}, 'confidence': 0.9,
+        'qualification_classification': 'not_qualified', 'notification_eligible': False,
+        'qualification_review_required': False, 'qualification_block_reason': 'No relevant service match.',
+        'qualification_provider': 'gemini', 'qualification_model': 'gemini-test',
+        'qualification_prompt_version': '3',
+    })
+
+    response = TestClient(dashboard.app).get(
+        '/admin/leads', headers={'X-Admin-Token': 'test-dashboard-token'}
+    )
+    assert response.status_code == 200
+    lead = next(item for item in response.json()['leads'] if item['post_url'] == url)
+    assert lead['lead_score'] == 0
+    assert lead['qualification_review_status'] == 'completed'
+    assert lead['qualification_completed_at']
+    assert json.loads(lead['score_explanations']) == explanations

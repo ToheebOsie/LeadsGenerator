@@ -265,3 +265,74 @@ def test_database_notification_gate_requires_qualified_classification_and_no_rev
         'qualification_review_required': False, 'notification_eligible': True,
     })
     assert len(db.list_pending_notifications(60)) == 1
+
+
+def test_db_persists_score_explanations_and_distinguishes_completed_zero_score(tmp_path):
+    import json
+    db = LeadDB(str(tmp_path / 'score-explanations.sqlite3'))
+    url = 'https://www.facebook.com/posts/zero-score-reviewed'
+    candidate = SearchCandidate(url, title='Completed review with zero score')
+    verification = Verification('PASS', True, False, False, None, 'eligible', 'An unrelated post.')
+    db.upsert(candidate, verification)
+    explanations = {
+        'explicit_buying_intent': 'No source-verified commercial request.',
+        'service_fit': 'No verified service match.',
+    }
+    db.save_qualification(url, {
+        'service_match': 'Unclear', 'intent': 'unclear', 'summary': 'No fit.',
+        'evidence': 'An unrelated post.', 'score': 0,
+        'score_breakdown': {'explicit_buying_intent': 0, 'service_fit': 0},
+        'score_explanations': explanations, 'evidence_quotes': {},
+        'confidence': 0.9, 'qualification_classification': 'not_qualified',
+        'notification_eligible': False, 'qualification_review_required': False,
+        'qualification_block_reason': 'No sufficiently evidenced service match.',
+        'qualification_provider': 'gemini', 'qualification_model': 'gemini-test',
+        'qualification_prompt_version': '3',
+    })
+
+    row = db.get_lead(url)
+    assert row['lead_score'] == 0
+    assert row['qualification_completed_at'] is not None
+    assert json.loads(row['score_explanations']) == explanations
+    listed = db.list_admin_leads()
+    assert listed[0]['lead_score'] == 0
+    assert listed[0]['qualification_review_status'] == 'completed'
+    assert json.loads(listed[0]['score_explanations']) == explanations
+
+
+def test_v039_zero_score_migrates_as_completed_review_without_losing_manual_review_state(tmp_path):
+    import sqlite3
+    path = tmp_path / 'pre-v0310.sqlite3'
+    connection = sqlite3.connect(path)
+    connection.execute("""CREATE TABLE leads(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, post_url TEXT NOT NULL UNIQUE,
+        title TEXT, snippet TEXT, query_id TEXT, source_country TEXT,
+        post_date TEXT, post_age_days INTEGER, public_access_verified INTEGER NOT NULL DEFAULT 0,
+        date_verified INTEGER NOT NULL DEFAULT 0, service_match TEXT, intent TEXT, summary TEXT,
+        evidence TEXT, lead_score INTEGER, score_breakdown TEXT, confidence REAL,
+        evidence_quotes TEXT, qualification_classification TEXT,
+        notification_eligible INTEGER NOT NULL DEFAULT 0,
+        qualification_review_required INTEGER NOT NULL DEFAULT 0,
+        qualification_block_reason TEXT, qualification_provider TEXT,
+        qualification_model TEXT, qualification_prompt_version TEXT,
+        status TEXT NOT NULL, rejection_reason TEXT, first_seen_at TEXT NOT NULL,
+        last_checked_at TEXT NOT NULL
+    )""")
+    connection.execute("""INSERT INTO leads(
+        post_url,lead_score,qualification_classification,qualification_review_required,
+        notification_eligible,status,first_seen_at,last_checked_at
+    ) VALUES(?,?,?,?,?,?,?,?)""", (
+        'https://www.facebook.com/posts/legacy-zero-score', 0, 'not_qualified', 0, 0,
+        'PASS', '2026-12-29T10:00:00+00:00', '2026-12-29T10:05:00+00:00',
+    ))
+    connection.commit()
+    connection.close()
+
+    db = LeadDB(str(path))
+    row = db.get_lead('https://www.facebook.com/posts/legacy-zero-score')
+    assert row['lead_score'] == 0
+    assert row['qualification_completed_at'] == '2026-12-29T10:05:00+00:00'
+    assert row['qualification_classification'] == 'not_qualified'
+    assert row['notification_eligible'] == 0
+    listed = db.list_admin_leads()
+    assert listed[0]['qualification_review_status'] == 'completed'
