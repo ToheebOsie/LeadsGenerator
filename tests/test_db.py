@@ -375,7 +375,7 @@ def test_completed_zero_score_reviews_can_be_requeued_with_original_post_text(tm
         'confidence': 0.9, 'qualification_classification': 'not_qualified',
         'notification_eligible': False, 'qualification_review_required': False,
         'qualification_block_reason': 'No supported service evidence.',
-        'qualification_prompt_version': '4',
+        'qualification_prompt_version': '6',
     })
     db.complete_qualification_job(claimed[0]['id'], now)
     # A current-policy zero is not repeatedly requeued by the legacy-recovery action.

@@ -52,7 +52,7 @@ def test_admin_routes_require_dashboard_token(tmp_path, monkeypatch):
     assert response.json()['qualification']['provider'] == 'gemini'
     health = client.get('/health').json()
     assert health['version'] == '0.3.11'
-    assert health['qualification_policy_version'] == '4'
+    assert health['qualification_policy_version'] == '6'
 
 
 def test_manual_search_is_persisted_and_country_query_selection_validated(tmp_path, monkeypatch):

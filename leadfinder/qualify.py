@@ -7,6 +7,7 @@ commercial-intent checks before it can become a notification candidate.
 from __future__ import annotations
 
 import json
+import math
 import re
 import unicodedata
 from typing import Any
@@ -15,7 +16,7 @@ import httpx
 
 GROQ_ENDPOINT = 'https://api.groq.com/openai/v1/chat/completions'
 GEMINI_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent'
-QUALIFICATION_PROMPT_VERSION = '4'
+QUALIFICATION_PROMPT_VERSION = '6'
 DEFAULT_MIN_CONFIDENCE = 0.65
 
 SERVICE_TERMS = {
@@ -51,6 +52,8 @@ SERVICE_TERMS = {
     'Line Editing': ['line editor', 'line editing', 'line edit', 'prose', 'sentence-level', 'dialogue voice'],
     'Copy Editing': ['copy editor', 'copy editing', 'copyeditor', 'continuity', 'consistency'],
     'Proofreading': ['proofreader', 'proofreading', 'typos', 'final proof'],
+    # Must stay last: a plain "editor" request only when nothing more specific matches.
+    'General Editing': ['editor', 'editors', 'editing'],
 }
 
 SERVICE_MATCHES = [*SERVICE_TERMS.keys(), 'Unclear']
@@ -128,15 +131,63 @@ SYSTEM_PROMPT = (
 # The deterministic policy intentionally separates general service requests from
 # strong commercial evidence. Generic "need a beta reader" language is not a
 # paid-purchase signal because those requests are frequently volunteer exchanges.
+# Only these words may sit between the request verb and the role, so that
+# "I want to thank my editor" or "need a video editor" is not a purchase.
+_MODIFIERS = (
+    r"(?:(?:a|an|the|some|good|great|reliable|experienced|affordable|paid|professional|freelance|"
+    r"developmental|structural|book|fiction|nonfiction|manuscript|story|novel|line|copy|content|new|"
+    r"fantasy|romance|sci-fi|thriller|memoir|ya|literary|horror|mystery|children's|and|or)[\s,/]+){0,5}"
+)
+_REQUEST = (
+    r"\b(?:looking for|looking to hire|seeking|in need of|need|needs|want|hiring|hire|iso|"
+    r"recommend|recommendations for)\s+"
+)
+class _Filtered:
+    """A regex whose matches must also pass a check on the sentence around them."""
+
+    def __init__(self, pattern, accepts):
+        self.pattern, self.accepts = pattern, accepts
+
+    def finditer(self, text):
+        for match in self.pattern.finditer(text):
+            start = max(text.rfind(mark, 0, match.start()) for mark in '.!?;\n') + 1
+            end = re.compile(r'[.!?;\n]').search(text, match.end())
+            if self.accepts(match, text[start:match.start()], text[start:end.start() if end else len(text)]):
+                yield match
+
+    def search(self, text):
+        return next(self.finditer(text), None)
+
+
+_GENERIC_SUBJECT_RE = re.compile(
+    r"\b(?:(?:every|each|any|a|most|all)\s+(?:[\w-]+\s+)?(?:writer|author|book|manuscript|novel)s?"
+    r"|writers|authors|everyone|everybody|people|you|you're|you are|one)"
+    r"(?:\s+(?:really|always|also|still|definitely|absolutely|might|may|will|would|should|do|does)){0,2}\s*$", re.I)
+_ADVICE_OPENER_RE = re.compile(r"^\W*(?:why|if|when|whether|how)\b", re.I)
+_SELF_QUESTION_RE = re.compile(r"^\W*(?:do|should|would|will)\s+(?:i|we)\s+(?:really\s+)?$", re.I)
+_FIRST_PERSON_RE = re.compile(r"\b(?:i|i'm|i've|i'd|my|we|we're|our|anyone|someone)\b", re.I)
+
+
+def _speaks_for_self(match, before, sentence):
+    """Reject advice and generalities such as "every writer needs an editor"."""
+    if _SELF_QUESTION_RE.search(before):
+        return False
+    if _GENERIC_SUBJECT_RE.search(before) and re.match(r"(?:need|want|hir)", match.group(0), re.I):
+        return False
+    return not (_ADVICE_OPENER_RE.search(sentence) and not _FIRST_PERSON_RE.search(before))
+
+
 COMMERCIAL_BUYING_PATTERNS = [
-    re.compile(r"\b(?:looking for|seeking|need|want|hiring|hire)\b.{0,55}\b(?:professional|developmental|book|fiction|manuscript|line|copy)?\s*editor(?:ial)?\b", re.I),
-    re.compile(r"\b(?:looking for|seeking|need|want)\b.{0,60}\b(?:manuscript assessment|editorial assessment|developmental edit|line edit|copy edit|proofread(?:ing)?)\b", re.I),
+    re.compile(_REQUEST + _MODIFIERS + r"(?:editors?|proofreaders?)\b", re.I),
+    re.compile(_REQUEST + _MODIFIERS + r"(?:manuscript assessment|editorial assessment|developmental edit|line edit|copy edit|proofread(?:ing)?)\b", re.I),
     re.compile(r"\b(?:paid|professional)\s+(?:beta|alpha)\s+(?:reader|reading)\b", re.I),
-    re.compile(r"\b(?:willing to pay|happy to pay|prepared to pay|can pay|paying for|budget(?:ed)? for|hire(?:d|ing)? an? editor|commission(?:ing)? an? edit(?:or|ing)?)\b", re.I),
+    re.compile(r"\b(?:willing to pay|happy to pay|prepared to pay|can pay|paying for|budget(?:ed)? for|hir(?:e|ing) an? editor|commission(?:ing)? an? edit(?:or|ing)?)\b", re.I),
     re.compile(r"\b(?:editor|editing|manuscript assessment|proofreading)\s+(?:rates|cost|quote|pricing)\b", re.I),
     re.compile(r"\b(?:need|looking for|seeking)\s+a professional\s+to\s+(?:edit|assess|proofread|copyedit|line edit)\b", re.I),
 ]
+COMMERCIAL_BUYING_PATTERNS = [_Filtered(p, _speaks_for_self) for p in COMMERCIAL_BUYING_PATTERNS]
 SERVICE_REQUEST_PATTERNS = [
+    re.compile(r"\b(?:do|are there)\s+(?:any\s+)?(?:freelance\s+|developmental\s+)?(?:editors|proofreaders)\b.{0,30}\bwork with\b", re.I),
     re.compile(r"\b(?:looking for|seeking|need|want|iso)\b.{0,45}\b(?:beta|alpha)\s+readers?\b", re.I),
     re.compile(r"\b(?:looking for|seeking|need|want|hiring|hire)\b.{0,55}\b(?:editor|editing|proofreader|manuscript assessment|beta reader|alpha reader)\b", re.I),
     re.compile(r"\b(?:recommend|recommendations for)\b.{0,45}\b(?:editor|beta reader|alpha reader)\b", re.I),
@@ -144,26 +195,32 @@ SERVICE_REQUEST_PATTERNS = [
     re.compile(r"\b(?:i|we)\s+(?:need|want)\s+someone\s+to\s+(?:edit|assess|evaluate|proofread|review)\b.{0,60}\b(?:manuscript|novel|book|draft)\b", re.I),
 ]
 PAYMENT_PATTERNS = [
-    re.compile(r"\b(?:willing to pay|happy to pay|prepared to pay|can pay|will pay|paying for|my budget|budget is|budget of|have a budget|can afford|funds set aside)\b", re.I),
+    re.compile(r"[$£€]\s?\d[\d,.]*\s+budget\b", re.I),
+    re.compile(r"\b(?:willing to pay|happy to pay|prepared to pay|can pay|(?:will|i'll|we'll) pay(?!\s+(?:\w+\s+)?(?:attention|respect|heed|homage|tribute))|paying for|my budget|budget is|budget of|have a budget|can afford|funds set aside)\b", re.I),
     re.compile(r"\b(?:i|we)\s+have\s+(?:a\s+)?[$£€]\s?\d[\d,.]*\s+(?:budget|to spend)\b", re.I),
     re.compile(r"\b(?:budget|funds)\s*(?:is|of|:)?\s*[$£€]\s?\d[\d,.]*\b", re.I),
     re.compile(r"\b(?:i|we)\s+can\s+spend\s+[$£€]\s?\d[\d,.]*\b", re.I),
 ]
 NEGATIVE_PAYMENT_RE = re.compile(
     r"\b(?:not willing to pay|not prepared to pay|unwilling to pay|can't pay|cannot pay|"
-    r"unable to pay|not able to pay|can't afford|cannot afford|no budget|not looking to pay|"
+    r"unable to pay|not able to pay|can't afford(?!\s+to\s+(?:get|mess|make|lose|miss|waste|screw|keep|delay|ignore)\b)|cannot afford(?!\s+to\s+(?:get|mess|make|lose|miss|waste|screw|keep|delay|ignore)\b)|no budget|not looking to pay|"
     r"don't want to pay|do not want to pay|won't pay|will not pay|not paying|"
-    r"not interested in paying|not in a position to pay)\b", re.I,
+    r"not interested in paying|not in a position to pay)\b"
+    r"|\bbudget\s*(?:is|of|:)?\s*(?:(?:[$£€]\s?)?0+(?:\.0+)?(?![\d,.]*[1-9])|zero\b|nothing\b|nil\b)", re.I,
 )
-READINESS_URGENCY_RE = re.compile(
-    r"\b(?:urgent|asap|time-sensitive|deadline|due date|book launch|release date|"
-    r"publish(?:ing|ed)?\s+(?:by|on|in|next|this)|publication\s+(?:date|deadline)|"
-    r"launch(?:ing)?\s+(?:by|on|in|next|this)|release\s+(?:by|on|in|next|this)|"
-    r"need it by|scheduled to|submitting\s+(?:by|on|in|next|this))\b"
-    r"|\b(?:by|within|in the next|next|this)\s+\d+\s+(?:days?|weeks?|months?)\b"
-    r"|\b(?:next|this)\s+(?:week|month|year)\b", re.I,
-)
+_NO_URGENCY_RE = re.compile(
+    r"\b(?:no|not|without|isn't)\b[\w\s]{0,20}?\b(?:deadline|urgent|urgency|rush|hurry|time-sensitive|asap)\b", re.I)
+READINESS_URGENCY_RE = _Filtered(re.compile(
+    r"\b(?:urgent(?:ly)?|asap|time-sensitive|deadline|due date|book launch|release date|publication date|"
+    r"(?:publish(?:ing)?|launch(?:ing)?|release|submit(?:ting)?)\s+(?:(?:it|this|my \w+)\s+)?(?:by|on|in|next|this)|"
+    r"need(?:ed)? it (?:by|before)|scheduled to)\b"
+    r"|\b(?:by|within|in the next)\s+\d+\s+(?:days?|weeks?|months?)\b"
+    r"|\b(?:by|before) (?:next (?:week|month|year)|the end of (?:the )?(?:week|month|year))\b", re.I),
+    lambda match, before, sentence: not _NO_URGENCY_RE.search(sentence))
 FREE_EXCHANGE_PATTERNS = [
+    re.compile(r"\bthis is (?:a |an )?(?:volunteer|unpaid) (?:position|role|opportunity)\b|\bon a volunteer basis\b", re.I),
+    re.compile(r"\b(?:volunteer|unpaid)\s+(?:(?:developmental|line|copy|book)\s+)?(?:editors?|proofreaders?)\b", re.I),
+    re.compile(r"\b(?:editors?|proofreaders?)\b[^.!?\n]{0,40}\b(?:volunteer (?:basis|position|role)|on a volunteer)\b", re.I),
     re.compile(r"\bfree\s+(?:beta|alpha)\s+swaps?\b", re.I),
     re.compile(r"\bfree\s+(?:critique|beta)\s+exchange\b", re.I),
     re.compile(r"\bfree\s+(?:beta|alpha)\s+(?:readers?|reading|feedback)\b", re.I),
@@ -173,7 +230,7 @@ FREE_EXCHANGE_PATTERNS = [
     re.compile(r"\b(?:critique|beta)\s+partner\s+(?:swap|exchange)\b", re.I),
     re.compile(r"\b(?:volunteer|unpaid)\s+(?:beta|alpha)\s+(?:reader|reading)\b", re.I),
     re.compile(r"\b(?:beta|alpha)\s+swap\b", re.I),
-    re.compile(r"\b(?:no budget|can't pay|cannot pay|unable to pay|not able to pay|can't afford|cannot afford|not looking to pay|don't want to pay|do not want to pay|not willing to pay|not prepared to pay|unwilling to pay|won't pay|will not pay|unpaid)\b", re.I),
+    re.compile(r"\b(?:no budget|can't pay|cannot pay|unable to pay|not able to pay|can't afford(?!\s+to\s+(?:get|mess|make|lose|miss|waste|screw|keep|delay|ignore)\b)|cannot afford(?!\s+to\s+(?:get|mess|make|lose|miss|waste|screw|keep|delay|ignore)\b)|not looking to pay|don't want to pay|do not want to pay|not willing to pay|not prepared to pay|unwilling to pay|won't pay|will not pay|unpaid)\b", re.I),
 ]
 FREE_NEGATION_RE = re.compile(r"\b(?:not|never|don't|do not|no longer)(?:\s+(?:want|need|seek|looking for))?\s+(?:a\s+)?free\b", re.I)
 NEGATIVE_REQUEST_RE = re.compile(
@@ -184,7 +241,14 @@ NEGATIVE_REQUEST_RE = re.compile(
     re.I,
 )
 SELF_PROMOTION_RE = re.compile(
-    r"\b(?:i|we)\s+(?:am|are|'m)\s+(?:a|an)\s+(?:freelance\s+|professional\s+|developmental\s+|book\s+|copy\s+|line\s+)?editor\b"
+    r"\b(?:i\s*'m|i am|we are|we're)\s+(?:a|an)\s+(?:(?:freelance|professional|developmental|book|fiction|copy|line|paid)\s+)*"
+    r"(?:editor|proofreader|(?:beta|alpha)\s+reader)\b"
+    r"|\b(?:i|we)\s+offer\s+(?:[\w-]+\s+){0,2}(?:editing|proofreading|editorial)\b"
+    r"|\b(?:i am|i'm|we are|we're)\s+offering\b[^.?!\n]{0,40}\b(?:editing|proofreading|editorial)\b"
+    r"|\beditor here\b|\bmy books are open\b"
+    r"|\bour (?:editing|editorial|proofreading) services\b|\bcontact our team\b"
+    r"|\bare you\b[^?.!\n]{0,60}\bwho\s+needs\b[^?.!\n]{0,40}\beditor\b"
+    r"|\b(?:need|looking for)\b[^?.!\n]{0,40}\beditor\b[^?.!\n]{0,30}\bfor your\b"
     r"|\bmy editing services\b|\bi offer (?:book|manuscript|editorial|developmental|copy|line) editing\b"
     r"|\bavailable for (?:editing|editorial) clients\b|\bdm me for editing\b"
     r"|\bi help authors with (?:book|manuscript|developmental|copy|line)?\s*editing\b"
@@ -218,6 +282,7 @@ PROBLEM_SPECIFICITY_RE = re.compile(
     r"revision|revised|rewrite|fresh eyes|second opinion)\b", re.I
 )
 SERVICE_EVIDENCE_PATTERNS = {
+    'General Editing': re.compile(r"(?<!video )(?<!photo )(?<!film )\b(?:editors?|editing)\b", re.I),
     'Beta Reading': re.compile(r"\b(?:beta|beta feedback|reader feedback|reader reaction)\b", re.I),
     'Alpha Reading': re.compile(r"\b(?:alpha|early draft|early reader)\b", re.I),
     'Manuscript Diagnostic': re.compile(r"\b(?:manuscript assessment|manuscript evaluation|editorial assessment|diagnostic|evaluation|assess my manuscript|something.{0,20}(?:wrong|off)|what's wrong with my story|what is wrong with my story|not working|conflicting feedback|can't identify|fresh pair of eyes|objective opinion|honest feedback|independent assessment|second opinion|what to revise|feedback interpretation|how to use feedback|feedback but (?:don't|do not) know how to use it|too much feedback|readers? (?:are )?confused|readers? lose interest|not engaging)\b", re.I),
@@ -228,8 +293,10 @@ SERVICE_EVIDENCE_PATTERNS = {
     'Proofreading': re.compile(r"\b(?:proofreader|proofread|proofreading|typos|spelling|punctuation|final pass)\b", re.I),
 }
 AUTHOR_LOCATION_RE = re.compile(
-    r"\b(?:i am based in|i'm based in|based in|i live in|living in|located in|i reside in)\s+"
-    r"(?:the\s+)?(?:us|u\.s\.|usa|united states|uk|u\.k\.|united kingdom|canada|australia)\b", re.I
+    r"(?:\b(?:i am|i'm|we are|we're)\s+(?:an?\s+)?(?:[\w-]+\s+){0,2}(?:based|located|living)\s+in"
+    r"|\b(?:i|we)\s+(?:live|reside)\s+in"
+    r"|(?:^|[.!?\n])\s*(?:based|located|living)\s+in)\s+"
+    r"(?:the\s+)?(?:u\.s\.a?\.?|usa|us|united states|u\.k\.|uk|united kingdom|canada|australia)(?!\w)", re.I
 )
 
 
@@ -335,13 +402,41 @@ def _verified_quote(value: Any, source: str, *, allow_near_match: bool = True) -
     return _resolve_source_quote(value, source, allow_near_match=allow_near_match)[0]
 
 
+def _fold(value: str) -> str:
+    """Straighten curly apostrophes. Same length, so match offsets stay valid."""
+    return (value or '').replace('\u2019', "'").replace('\u2018', "'").replace('\u02bc', "'")
+
+
 def _matches_any(patterns, value: str) -> bool:
-    return any(pattern.search(value or '') for pattern in patterns)
+    return any(pattern.search(_fold(value)) for pattern in patterns)
+
+
+_ROLE_RE = re.compile(r"\b(proofread|line edit|copy ?edit|developmental edit|beta read|alpha read)", re.I)
+_CLAUSE_END_RE = re.compile(r"[.!?;,\n]|\bbut\b", re.I)
+_CLOSED_RE = re.compile(r"already|filled|booked|found|hired", re.I)
+
+
+def _is_negative_request(source: str) -> bool:
+    """Block negated requests, unless they only decline a different, named service."""
+    text = FREE_NEGATION_RE.sub(' ', _fold(source))
+    for match in NEGATIVE_REQUEST_RE.finditer(text):
+        if _CLOSED_RE.search(match.group(0)):
+            return True
+        end = _CLAUSE_END_RE.search(text, match.end())
+        stop = end.start() if end else len(text)
+        declined = _ROLE_RE.search(text[match.end():stop])
+        if not declined:
+            return True
+        rest = text[:match.start()] + ' . ' + text[stop:]
+        wanted = [m.group(0) for p in COMMERCIAL_BUYING_PATTERNS for m in p.finditer(rest)]
+        if not wanted or any(declined.group(1).lower() in item.lower() for item in wanted):
+            return True
+    return False
 
 
 def _has_positive_payment_evidence(value: str) -> bool:
     """Reject negated payment statements before checking positive payment terms."""
-    if NEGATIVE_PAYMENT_RE.search(value or ''):
+    if NEGATIVE_PAYMENT_RE.search(_fold(value)):
         return False
     return _matches_any(PAYMENT_PATTERNS, value or '')
 
@@ -350,15 +445,15 @@ def _is_free_exchange(text: str) -> bool:
     # "I don't want a free beta reader" is not a request for something free.
     # Without a positive commercial request it will remain unqualified/potential,
     # but must not be mislabelled as a free exchange.
-    negated = FREE_NEGATION_RE.sub(' ', text or '')
+    negated = FREE_NEGATION_RE.sub(' ', _fold(text))
     return _matches_any(FREE_EXCHANGE_PATTERNS, negated)
 
 
 def _extract_match(patterns, text: str) -> str:
     for pattern in patterns:
-        match = pattern.search(text or '')
+        match = pattern.search(_fold(text))
         if match:
-            return match.group(0)
+            return (text or '')[match.start():match.end()]
     return ''
 
 
@@ -371,7 +466,7 @@ def _source_excerpt(patterns, source: str, *, max_length: int = 500) -> str:
     """
     text = str(source or '')
     for pattern in patterns:
-        match = pattern.search(text)
+        match = pattern.search(_fold(text))
         if not match:
             continue
         # Prefer the containing sentence/clause so an operator can understand the
@@ -396,6 +491,14 @@ def _source_excerpt(patterns, source: str, *, max_length: int = 500) -> str:
     return ''
 
 
+def _problem_patterns(source: str) -> list:
+    """General project context only counts alongside an actual buying request."""
+    patterns = [DETAILED_PROBLEM_RE, PROBLEM_SPECIFICITY_RE]
+    if _matches_any(COMMERCIAL_BUYING_PATTERNS, source):
+        patterns.append(RELEVANT_CONTENT_RE)
+    return patterns
+
+
 def _source_evidence_fallbacks(source: str, service_match: str) -> dict[str, str]:
     """Find auditable evidence locally when a model omits an evidence quotation.
 
@@ -407,7 +510,7 @@ def _source_evidence_fallbacks(source: str, service_match: str) -> dict[str, str
     return {
         'buying_intent': _source_excerpt(COMMERCIAL_BUYING_PATTERNS, source),
         'service_fit': _source_excerpt([service_pattern], source) if service_pattern else '',
-        'problem_specificity': _source_excerpt([DETAILED_PROBLEM_RE, PROBLEM_SPECIFICITY_RE], source),
+        'problem_specificity': _source_excerpt(_problem_patterns(source), source),
         'willingness_to_pay': (
             _source_excerpt(PAYMENT_PATTERNS, source)
             if _has_positive_payment_evidence(source) else ''
@@ -418,9 +521,14 @@ def _source_evidence_fallbacks(source: str, service_match: str) -> dict[str, str
 
 
 def _rules_service(text: str) -> str:
+    requested = _extract_match([*COMMERCIAL_BUYING_PATTERNS, *SERVICE_REQUEST_PATTERNS], text)
+    if requested and requested != text:
+        named = _rules_service(requested)
+        if named not in ('Unclear', 'General Editing'):
+            return named
     for service, terms in SERVICE_TERMS.items():
         for term in terms:
-            if re.search(r'(?<!\w)' + re.escape(term) + r'(?!\w)', text, re.I):
+            if re.search(r'(?<!\w)' + re.escape(term) + r'(?!\w)', _fold(text), re.I):
                 return service
     return 'Unclear'
 
@@ -443,10 +551,10 @@ def _normalise(data: dict[str, Any], source: str, *, min_confidence: float = DEF
     # corroborated by the source. If it is absent or inconsistent, make one
     # conservative deterministic attempt to identify an explicitly named service.
     selected_service_pattern = SERVICE_EVIDENCE_PATTERNS.get(service_match)
-    if not selected_service_pattern or not selected_service_pattern.search(source):
+    if not selected_service_pattern or not selected_service_pattern.search(_fold(source)):
         inferred_service = _rules_service(source)
         inferred_pattern = SERVICE_EVIDENCE_PATTERNS.get(inferred_service)
-        if inferred_pattern and inferred_pattern.search(source):
+        if inferred_pattern and inferred_pattern.search(_fold(source)):
             service_match = inferred_service
 
     quote_matches = {
@@ -461,17 +569,33 @@ def _normalise(data: dict[str, Any], source: str, *, min_confidence: float = DEF
     # In that case a completed review was persisted with a zero score even when
     # the original post contained clear evidence. Locally extract exact source
     # spans using the same bounded regex policy before calculating any points.
+    earlier = data.get('quote_methods')
+    if isinstance(earlier, dict):
+        for key in EVIDENCE_KEYS:
+            if quote_methods[key] == 'verbatim' and earlier.get(key) in ('source_excerpt_match', 'source_pattern_match'):
+                quote_methods[key] = earlier[key]
+
     fallbacks = _source_evidence_fallbacks(source, service_match)
+    # A model quote that cannot support its component must not hide better evidence.
+    supports = {
+        'buying_intent': COMMERCIAL_BUYING_PATTERNS,
+        'service_fit': [p for p in [SERVICE_EVIDENCE_PATTERNS.get(service_match)] if p],
+        'problem_specificity': [DETAILED_PROBLEM_RE, PROBLEM_SPECIFICITY_RE, RELEVANT_CONTENT_RE],
+        'willingness_to_pay': PAYMENT_PATTERNS,
+        'readiness_urgency': [READINESS_URGENCY_RE],
+        'author_location': [AUTHOR_LOCATION_RE],
+    }
     for key in EVIDENCE_KEYS:
-        if not quotes[key] and fallbacks.get(key):
+        if fallbacks.get(key) and (not quotes[key] or not _matches_any(supports[key], quotes[key])):
             quotes[key] = fallbacks[key]
             quote_methods[key] = 'source_pattern_match'
 
     raw_confidence = data.get('confidence', 0)
-    if isinstance(raw_confidence, bool) or not isinstance(raw_confidence, (int, float)):
-        confidence = 0.0
+    if (isinstance(raw_confidence, bool) or not isinstance(raw_confidence, (int, float))
+            or not math.isfinite(raw_confidence) or not 0 <= raw_confidence <= 1):
+        confidence = 0.0  # wrong scale or not a number: never treat as certainty
     else:
-        confidence = max(0.0, min(1.0, float(raw_confidence)))
+        confidence = float(raw_confidence)
 
     # The model's numeric score suggestions are intentionally ignored. The
     # application computes every point from validated source evidence so a
@@ -480,14 +604,14 @@ def _normalise(data: dict[str, Any], source: str, *, min_confidence: float = DEF
     breakdown = {key: 0 for key in SCORE_LIMITS}
 
     free_exchange = intent == 'free_exchange' or _is_free_exchange(source)
-    negative_request = bool(NEGATIVE_REQUEST_RE.search(source))
-    self_promotion = bool(SELF_PROMOTION_RE.search(source))
+    negative_request = _is_negative_request(source)
+    self_promotion = bool(SELF_PROMOTION_RE.search(_fold(source)))
     commercial_quote = bool(
-        quotes['buying_intent'] and not NEGATIVE_PAYMENT_RE.search(quotes['buying_intent'])
+        quotes['buying_intent'] and not NEGATIVE_PAYMENT_RE.search(_fold(quotes['buying_intent']))
         and _matches_any(COMMERCIAL_BUYING_PATTERNS, quotes['buying_intent'])
     )
     commercial_in_source = bool(
-        not NEGATIVE_PAYMENT_RE.search(source) and _matches_any(COMMERCIAL_BUYING_PATTERNS, source)
+        not NEGATIVE_PAYMENT_RE.search(_fold(source)) and _matches_any(COMMERCIAL_BUYING_PATTERNS, source)
     )
     paid_evidence = bool(
         quotes['willingness_to_pay'] and _has_positive_payment_evidence(quotes['willingness_to_pay'])
@@ -495,16 +619,19 @@ def _normalise(data: dict[str, Any], source: str, *, min_confidence: float = DEF
     )
     service_evidence = bool(
         quotes['service_fit'] and service_match in SERVICE_EVIDENCE_PATTERNS
-        and SERVICE_EVIDENCE_PATTERNS[service_match].search(quotes['service_fit'])
+        and SERVICE_EVIDENCE_PATTERNS[service_match].search(_fold(quotes['service_fit']))
     )
+    if service_match == 'General Editing' and not re.search(
+            r'\b(?:book|novel|manuscript|draft|story|chapters?|fiction|memoir)\b', source, re.I):
+        service_evidence = False
     problem_evidence = bool(
         quotes['problem_specificity']
-        and (RELEVANT_CONTENT_RE.search(quotes['problem_specificity'])
-             or (PROBLEM_SPECIFICITY_RE.search(quotes['problem_specificity']) and RELEVANT_CONTENT_RE.search(source)))
+        and (RELEVANT_CONTENT_RE.search(_fold(quotes['problem_specificity']))
+             or (PROBLEM_SPECIFICITY_RE.search(_fold(quotes['problem_specificity'])) and RELEVANT_CONTENT_RE.search(_fold(source))))
     )
-    specific_problem = bool(quotes['problem_specificity'] and DETAILED_PROBLEM_RE.search(quotes['problem_specificity']))
-    location_evidence = bool(quotes['author_location'] and AUTHOR_LOCATION_RE.search(quotes['author_location']))
-    urgency_evidence = bool(quotes['readiness_urgency'] and READINESS_URGENCY_RE.search(quotes['readiness_urgency']))
+    specific_problem = bool(quotes['problem_specificity'] and DETAILED_PROBLEM_RE.search(_fold(quotes['problem_specificity'])))
+    location_evidence = bool(quotes['author_location'] and AUTHOR_LOCATION_RE.search(_fold(quotes['author_location'])))
+    urgency_evidence = bool(quotes['readiness_urgency'] and READINESS_URGENCY_RE.search(_fold(quotes['readiness_urgency'])))
 
     # Deterministic rubric: validated source evidence, not the model's claimed
     # component numbers, determines the score. This makes scoring identical
@@ -656,6 +783,7 @@ def _normalise(data: dict[str, Any], source: str, *, min_confidence: float = DEF
         'score_explanations': score_explanations,
         'evidence': source[:12000],
         'evidence_quotes': quotes,
+        'quote_methods': quote_methods,
         'confidence': confidence,
         'qualification_classification': classification,
         'notification_eligible': notification_eligible,
@@ -668,14 +796,14 @@ def qualify_rules(text: str) -> dict[str, Any]:
     """Conservative deterministic classifier; never turns a free swap into a paid lead."""
     source = str(text or '')
     free_exchange = _is_free_exchange(source)
-    negative_request = bool(NEGATIVE_REQUEST_RE.search(source))
-    self_promotion = bool(SELF_PROMOTION_RE.search(source))
+    negative_request = _is_negative_request(source)
+    self_promotion = bool(SELF_PROMOTION_RE.search(_fold(source)))
     service_match = _rules_service(source)
     commercial_quote = _extract_match(COMMERCIAL_BUYING_PATTERNS, source)
     service_quote = _extract_match(
         [re.compile(re.escape(term), re.I) for terms in SERVICE_TERMS.values() for term in terms], source
     )
-    problem_quote = _extract_match([PROBLEM_SPECIFICITY_RE, RELEVANT_CONTENT_RE], source)
+    problem_quote = _extract_match([DETAILED_PROBLEM_RE, PROBLEM_SPECIFICITY_RE, RELEVANT_CONTENT_RE], source)
     payment_quote = _extract_match(PAYMENT_PATTERNS, source) if _has_positive_payment_evidence(source) else ''
     service_request = _matches_any(SERVICE_REQUEST_PATTERNS, source)
 

@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from . import __version__
 from .config import settings
 from .db import LeadDB
+from .qualify import QUALIFICATION_PROMPT_VERSION
 
 app = FastAPI(title='Second Pair Editorial Lead Finder', version=__version__)
 STATIC_DIR = Path(__file__).resolve().parent / 'static'
@@ -83,7 +84,7 @@ def health():
         'search_countries': list(settings.search_countries),
         'search_provider': settings.search_provider,
         'ai_provider': settings.ai_provider,
-        'qualification_policy_version': '4',
+        'qualification_policy_version': QUALIFICATION_PROMPT_VERSION,
         'ai_min_confidence': getattr(settings, 'ai_min_confidence', 0.65),
         'search_schedule_utc': list(settings.search_schedule_utc),
         'ai_batch_size': settings.ai_batch_size,

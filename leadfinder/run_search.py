@@ -2,6 +2,7 @@
 import json
 import logging
 import uuid
+from dataclasses import replace
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
@@ -11,6 +12,8 @@ from .verify import verify_public_post
 from .filters import evaluate_hard_filters
 from .qualify import validate_provider_config
 from .db import LeadDB
+from .redact import redact
+from .urls import canonical_url
 
 logger = logging.getLogger(__name__)
 
@@ -77,11 +80,17 @@ def run(query_ids=None, countries=None, trigger='manual'):
     }
     now = datetime.now(timezone.utc)
     seen = set()
+    search_errors = []
+    searches_ok = 0
     try:
         if hasattr(db, 'start_discovery_run'):
             run_id = db.start_discovery_run(
                 trigger, [item['id'] for item in queries], list(search_countries)
             )
+        # Rows saved by earlier versions keep their original key.
+        known = {}
+        if hasattr(db, 'list_post_urls'):
+            known = {canonical_url(url): url for url in db.list_post_urls()}
         for country in search_countries:
             search = build_search_provider(settings, country=country)
             totals['countries_searched'] += 1
@@ -102,7 +111,15 @@ def run(query_ids=None, countries=None, trigger='manual'):
                 cutoff = (search_executed_at.date() - timedelta(days=settings.max_post_age_days)).isoformat()
                 tomorrow = (search_executed_at.date() + timedelta(days=1)).isoformat()
                 search_query = query_template['query'] + f' after:{cutoff} before:{tomorrow}'
-                candidates = search.search(search_query, query_template['id'], settings.search_results_per_query)
+                if lock_enabled and hasattr(db, 'renew_discovery_lock'):
+                    db.renew_discovery_lock(owner)
+                try:
+                    candidates = search.search(search_query, query_template['id'], settings.search_results_per_query)
+                    searches_ok += 1
+                except Exception as exc:
+                    search_errors.append(exc)
+                    logger.warning('Search %s failed for %s: %s', query_template['id'], country, redact(exc))
+                    continue
 
                 for candidate in candidates:
                     candidate.source_country = candidate.source_country or country
@@ -112,30 +129,51 @@ def run(query_ids=None, countries=None, trigger='manual'):
                     candidate.search_date_filter_start = cutoff
                     candidate.search_date_filter_end = tomorrow
 
-                    canonical = candidate.url.split('?')[0].rstrip('/')
+                    canonical = canonical_url(candidate.url)
                     if canonical in seen:
                         totals['duplicates'] += 1
                         continue
                     seen.add(canonical)
                     totals['discovered'] += 1
+                    candidate.url = known.get(canonical, canonical)
 
-                    verification = verify_public_post(candidate)
-                    verification = evaluate_hard_filters(
-                        verification, now, settings.max_post_age_days, candidate=candidate,
-                    )
+                    if lock_enabled and hasattr(db, 'renew_discovery_lock'):
+                        db.renew_discovery_lock(owner)
+                    try:
+                        verification = verify_public_post(candidate)
+                        # A date once read from the post must survive a later fetch without one.
+                        if verification.post_date is None and hasattr(db, 'get_lead'):
+                            stored = db.get_lead(candidate.url)
+                            if stored and stored.get('post_date'):
+                                verification = replace(
+                                    verification, post_date=datetime.fromisoformat(stored['post_date']))
+                        verification = evaluate_hard_filters(
+                            verification, now, settings.max_post_age_days, candidate=candidate,
+                        )
 
-                    if verification.status == 'PASS':
-                        totals['passed'] += 1
-                    elif verification.status == 'REJECT':
-                        totals['rejected'] += 1
-                    else:
-                        totals['pending'] += 1
+                        if verification.status == 'PASS' and not verification.post_text.strip():
+                            verification = replace(
+                                verification, status='PENDING',
+                                reason='Public page found, but the post text could not be isolated')
+                        if verification.status == 'PASS':
+                            totals['passed'] += 1
+                        elif verification.status == 'REJECT':
+                            totals['rejected'] += 1
+                        else:
+                            totals['pending'] += 1
 
-                    db.upsert(candidate, verification, None, now)
-                    if verification.status == 'PASS':
-                        if db.enqueue_qualification(candidate.url, verification.post_text, now):
-                            totals['queued'] += 1
+                        db.upsert(candidate, verification, None, now)
+                        if verification.status == 'PASS':
+                            if db.enqueue_qualification(candidate.url, verification.post_text, now):
+                                totals['queued'] += 1
+                    except Exception:
+                        totals['candidate_errors'] = totals.get('candidate_errors', 0) + 1
+                        logger.exception('Could not process candidate %s', candidate.url)
 
+        if search_errors and not searches_ok:
+            raise search_errors[0]
+        if search_errors:
+            totals['search_errors'] = len(search_errors)
         queue_status = db.qualification_queue_status()
         totals['queue_remaining'] = queue_status['queued'] + queue_status['processing']
         totals['trigger'] = trigger

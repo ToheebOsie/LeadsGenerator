@@ -340,7 +340,7 @@ def test_worker_persists_recovered_paraphrase_evidence_and_recomputed_score(tmp_
     assert stored['notification_eligible'] == 1
     assert json.loads(stored['evidence_quotes'])['buying_intent'] == 'seeking a paid beta reader'
     explanations = json.loads(stored['score_explanations'])
-    assert 'Verified in the original post' in explanations['explicit_buying_intent']
+    assert 'Model wording was approximate' in explanations['explicit_buying_intent']
     assert notifier.sent[0]['score'] == 85
 
 
@@ -396,7 +396,7 @@ def test_worker_recovers_empty_model_evidence_quotes_from_original_post_and_pers
     assert stored['qualification_classification'] == 'qualified_lead'
     assert stored['notification_eligible'] == 1
     assert stored['qualification_completed_at'] is not None
-    assert stored['qualification_prompt_version'] == '4'
+    assert stored['qualification_prompt_version'] == '6'
     assert notifier.sent and notifier.sent[0]['score'] == 85
     import json
     explanations = json.loads(stored['score_explanations'])

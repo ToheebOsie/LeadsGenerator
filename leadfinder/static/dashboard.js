@@ -37,7 +37,7 @@
       const reason = explanations[key] || 'No explanation was stored for this historical qualification.';
       return `<div class="score-breakdown-item"><div class="score-breakdown-heading"><strong>${esc(label)}</strong><span>${esc(value)} / ${max}</span></div><p>${esc(reason)}</p></div>`;
     }).join('');
-    return `<details class="score-inspector"><summary><strong>${esc(score)}</strong><span>View breakdown</span></summary><div class="score-inspector-panel"><div class="score-inspector-total">Evidence-backed score <strong>${esc(score)} / 100</strong></div>${rows}</div></details>`;
+    return `<details class="score-inspector" data-lead="${esc(lead.id)}"><summary><strong>${esc(score)}</strong><span>View breakdown</span></summary><div class="score-inspector-panel"><div class="score-inspector-total">Evidence-backed score <strong>${esc(score)} / 100</strong></div>${rows}</div></details>`;
   };
   const dt = (value) => {
     if (!value) return '—';
@@ -135,7 +135,9 @@
             : '<span class="status-tag review-pending">Not reviewed</span>';
       return `<tr><td><a class="lead-title" target="_blank" rel="noopener" href="${esc(lead.post_url)}">${esc(lead.title || lead.post_url)}</a><span class="lead-sub">${esc(lead.post_url)}</span></td><td><time datetime="${esc(lead.discovered_at || lead.first_seen_at || '')}">${dtFull(lead.discovered_at || lead.first_seen_at)}</time></td><td title="Search region, not verified author residence">${esc((lead.search_country || lead.source_country || '—').toUpperCase())} / ${esc(lead.query_id ? `${lead.query_id} · ${state.queryLabels[lead.query_id] || 'Search'}` : '—')}</td><td><span class="status-tag status-${esc(lead.status)}">${esc(lead.status)}</span></td><td>${reviewCell}</td><td title="${esc(blockReason)}"><span class="status-tag qualification-${esc(classification)}">${esc(labels[classification] || classification)}</span>${lead.qualification_review_required ? '<span class="lead-sub">Review required</span>' : ''}</td><td>${scoreCell(lead)}</td><td>${esc(lead.intent || '—')}</td><td>${esc(lead.date_confidence || lead.date_eligibility_basis || '—')}</td></tr>`;
     }).join('');
+    const openScores = new Set([...document.querySelectorAll('.score-inspector[open]')].map((el) => el.dataset.lead));
     $('lead-rows').innerHTML = html || '<tr><td colspan="9" class="empty-cell">No matching leads.</td></tr>';
+    document.querySelectorAll('.score-inspector').forEach((el) => { el.open = openScores.has(el.dataset.lead); });
     state.leadsLoaded = data.leads.length;
     state.leadTotal = Number(data.total ?? data.leads.length);
     const pageCount = Math.max(1, Math.ceil(state.leadTotal / state.leadPageSize));

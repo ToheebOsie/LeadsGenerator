@@ -3,6 +3,9 @@ import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
+from .qualify import QUALIFICATION_PROMPT_VERSION
+from .redact import redact
+
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS leads(
  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -231,6 +234,22 @@ class LeadDB:
             """UPDATE leads SET qualification_completed_at=last_checked_at
                WHERE lead_score IS NOT NULL AND qualification_completed_at IS NULL"""
         )
+        self.conn.execute(
+            """UPDATE leads SET notification_eligible=0,qualification_review_required=1,
+                   qualification_block_reason='Scored under an older policy; review before contacting.'
+               WHERE notified_at IS NULL AND notification_eligible=1
+                 AND qualification_prompt_version IS NOT NULL AND qualification_prompt_version<>?""",
+            (QUALIFICATION_PROMPT_VERSION,),
+        )
+        for table, column in (('discovery_runs', 'last_error'), ('operator_requests', 'last_error'),
+                              ('scheduled_runs', 'last_error'), ('qualification_jobs', 'last_error'),
+                              ('telegram_deliveries', 'last_error'), ('activity_log', 'message')):
+            rows = self.conn.execute(
+                f"SELECT rowid AS rid,{column} AS v FROM {table} WHERE {column} LIKE '%key=%' OR {column} LIKE '%/bot%'"
+            ).fetchall()
+            for row in rows:
+                if redact(row['v']) != row['v']:
+                    self.conn.execute(f'UPDATE {table} SET {column}=? WHERE rowid=?', (redact(row['v']), row['rid']))
         self.conn.commit()
 
     def upsert(self, candidate, verification, qualification=None, now=None):
@@ -351,6 +370,18 @@ class LeadDB:
         ).fetchall()
         return {row['chat_id'] for row in rows}
 
+    def telegram_retry_due(self, url, chat_id, now=None):
+        """Three quick attempts, then back off exponentially up to one day."""
+        row = self.conn.execute(
+            'SELECT attempts,updated_at FROM telegram_deliveries WHERE post_url=? AND chat_id=?',
+            (url, str(chat_id)),
+        ).fetchone()
+        if row is None or row['attempts'] < 3:
+            return True
+        delay = min(86400, 300 * 2 ** min(row['attempts'] - 2, 9))
+        current = _as_utc(now or datetime.now(timezone.utc))
+        return current >= _as_utc(row['updated_at']) + timedelta(seconds=delay)
+
     def mark_telegram_delivery(self, url, chat_id, when=None):
         current = _as_utc(when or datetime.now(timezone.utc)).isoformat()
         self.conn.execute(
@@ -369,7 +400,7 @@ class LeadDB:
                VALUES(?,?,NULL,1,?,?)
                ON CONFLICT(post_url,chat_id) DO UPDATE SET attempts=telegram_deliveries.attempts+1,
                last_error=excluded.last_error,updated_at=excluded.updated_at""",
-            (url, str(chat_id), str(error)[:1000], current),
+            (url, str(chat_id), redact(error)[:1000], current),
         )
         self.conn.commit()
 
@@ -422,13 +453,19 @@ class LeadDB:
         self.conn.execute('DELETE FROM qualification_worker_lock WHERE id=1 AND owner=?', (owner,))
         self.conn.commit()
 
-    def claim_qualification_batch(self, limit=5, now=None, lock_seconds=900):
+    def claim_qualification_batch(self, limit=5, now=None, lock_seconds=900, max_attempts=5):
         """Atomically claim due jobs and recover jobs whose worker lease expired."""
         current = _as_utc(now or datetime.now(timezone.utc))
         current_text = current.isoformat()
         locked_until = (current + timedelta(seconds=lock_seconds)).isoformat()
         self.conn.execute('BEGIN IMMEDIATE')
         try:
+            self.conn.execute(
+                """UPDATE qualification_jobs SET status='FAILED',locked_until=NULL,
+                   last_error='Worker stopped repeatedly while processing this job.',updated_at=?
+                   WHERE status='PROCESSING' AND locked_until<=? AND attempt_count>=?""",
+                (current_text, current_text, max_attempts),
+            )
             self.conn.execute(
                 """UPDATE qualification_jobs SET status='QUEUED',locked_until=NULL,
                    updated_at=? WHERE status='PROCESSING' AND locked_until<=?""",
@@ -473,7 +510,7 @@ class LeadDB:
 
     def fail_qualification_jobs(self, job_ids, error, max_attempts=5, retry_delay_seconds=300, now=None):
         current = _as_utc(now or datetime.now(timezone.utc))
-        message = str(error)[:1000]
+        message = redact(error)[:1000]
         retry_at = (current + timedelta(seconds=max(1, retry_delay_seconds))).isoformat()
         for job_id in job_ids:
             row = self.conn.execute(
@@ -530,7 +567,9 @@ class LeadDB:
                AND qualification_classification='qualified_lead'
                AND qualification_review_required=0 AND notification_eligible=1
                AND lead_score>=? AND notified_at IS NULL
-               ORDER BY last_checked_at LIMIT ?""",
+               ORDER BY (SELECT COALESCE(MAX(t.attempts),0) FROM telegram_deliveries t
+                         WHERE t.post_url=leads.post_url AND t.delivered_at IS NULL),
+                        last_checked_at LIMIT ?""",
             (min_score, max(1, int(limit))),
         )]
 
@@ -604,12 +643,12 @@ class LeadDB:
             """UPDATE scheduled_runs SET status=?,completed_at=?,next_attempt_at=?,last_error=?
                WHERE job_name=? AND scheduled_for=?""",
             ('COMPLETED' if success else 'FAILED', current.isoformat(), None if success else retry_at,
-             None if success else str(error)[:1000], job_name, scheduled_for),
+             None if success else redact(error)[:1000], job_name, scheduled_for),
         )
         self.record_activity(
             'INFO' if success else 'ERROR',
             'schedule.completed' if success else 'schedule.failed',
-            f'Scheduled {job_name} run completed' if success else f'Scheduled {job_name} run failed: {str(error)[:250]}',
+            f'Scheduled {job_name} run completed' if success else f'Scheduled {job_name} run failed: {redact(error)[:250]}',
             {'job_name': job_name, 'scheduled_for': scheduled_for}, now=current,
         )
         self.conn.commit()
@@ -619,7 +658,16 @@ class LeadDB:
         self.conn.commit()
 
 
-    def acquire_discovery_lock(self, owner, now=None, lease_seconds=7200):
+    def renew_discovery_lock(self, owner, now=None, lease_seconds=600):
+        until = _as_utc(now or datetime.now(timezone.utc)) + timedelta(seconds=lease_seconds)
+        self.conn.execute('UPDATE discovery_lock SET locked_until=? WHERE id=1 AND owner=?',
+                          (until.isoformat(), owner))
+        self.conn.commit()
+
+    def list_post_urls(self):
+        return [row[0] for row in self.conn.execute('SELECT post_url FROM leads ORDER BY id DESC')]
+
+    def acquire_discovery_lock(self, owner, now=None, lease_seconds=600):
         current = _as_utc(now or datetime.now(timezone.utc))
         until = (current + timedelta(seconds=lease_seconds)).isoformat()
         current_text = current.isoformat()
@@ -665,11 +713,11 @@ class LeadDB:
             """UPDATE discovery_runs SET status=?,completed_at=?,result_json=?,last_error=? WHERE id=?""",
             ('COMPLETED' if success else 'FAILED', current,
              json.dumps(result, ensure_ascii=False) if result is not None else None,
-             str(error)[:1500] if error is not None else None, run_id),
+             redact(error)[:1500] if error is not None else None, run_id),
         )
         self.record_activity('INFO' if success else 'ERROR',
                              'discovery.completed' if success else 'discovery.failed',
-                             'Discovery completed' if success else f'Discovery failed: {str(error)[:300]}',
+                             'Discovery completed' if success else f'Discovery failed: {redact(error)[:300]}',
                              {'run_id': run_id, 'result': result} if success else {'run_id': run_id}, now=current)
         self.conn.commit()
 
@@ -732,10 +780,10 @@ class LeadDB:
         self.conn.execute(
             """UPDATE operator_requests SET status='QUEUED',started_at=NULL,completed_at=NULL,
                updated_at=?,last_error=? WHERE id=? AND status='RUNNING'""",
-            (current, str(reason)[:1000], request_id),
+            (current, redact(reason)[:1000], request_id),
         )
         self.record_activity('WARNING', 'operator.deferred',
-                             f'Operator request {request_id} deferred: {str(reason)[:200]}',
+                             f'Operator request {request_id} deferred: {redact(reason)[:200]}',
                              {'request_id': request_id}, now=current)
         self.conn.commit()
 
@@ -746,7 +794,7 @@ class LeadDB:
                WHERE id=?""",
             ('COMPLETED' if success else 'FAILED', current, current,
              json.dumps(result, ensure_ascii=False) if result is not None else None,
-             str(error)[:1500] if error is not None else None, request_id),
+             redact(error)[:1500] if error is not None else None, request_id),
         )
         self.record_activity('INFO' if success else 'ERROR',
                              'operator.completed' if success else 'operator.failed',
@@ -835,14 +883,14 @@ class LeadDB:
                    WHERE l.status='PASS' AND l.public_access_verified=1
                      AND l.lead_score=0 AND l.qualification_completed_at IS NOT NULL
                      AND l.notified_at IS NULL
-                     AND COALESCE(l.qualification_prompt_version,'')<>'4'
+                     AND COALESCE(l.qualification_prompt_version,'')<>?
                      AND l.evidence IS NOT NULL AND LENGTH(TRIM(l.evidence))>0
                      AND NOT EXISTS (
                          SELECT 1 FROM qualification_jobs q
                          WHERE q.post_url=l.post_url AND q.status IN ('QUEUED','PROCESSING')
                      )
                    ORDER BY l.first_seen_at DESC,l.id DESC LIMIT ?""",
-                (safe_limit,),
+                (QUALIFICATION_PROMPT_VERSION, safe_limit),
             ).fetchall()
             queued = 0
             for row in rows:

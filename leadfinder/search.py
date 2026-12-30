@@ -56,8 +56,8 @@ class GoogleCSE:
             raise RuntimeError('Google CSE credentials are not configured')
         response = self.client.get(
             GOOGLE_CSE_ENDPOINT,
+            headers={'X-goog-api-key': self.api_key},
             params={
-                'key': self.api_key,
                 'cx': self.cx,
                 'q': query,
                 'gl': self.gl,

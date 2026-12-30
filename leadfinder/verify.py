@@ -46,11 +46,17 @@ class MetaParser(HTMLParser):
         self.times = []
         self.text_parts = []
         self._skip_depth = 0
+        self.article_parts = []
+        self._article_depth = 0
+        self._articles_seen = 0
 
     def handle_starttag(self, tag, attrs):
         if tag in {'script', 'style', 'noscript'}:
             self._skip_depth += 1
         attrs = dict(attrs)
+        if tag == 'article':
+            self._article_depth += 1
+            self._articles_seen += self._article_depth == 1
         if tag == "meta":
             key = (attrs.get("property") or attrs.get("name") or "").lower()
             if key and attrs.get("content"):
@@ -61,8 +67,13 @@ class MetaParser(HTMLParser):
     def handle_data(self, data):
         if self._skip_depth == 0:
             self.text_parts.append(data)
+            # Only the first article, and not articles nested in it (comments).
+            if self._article_depth == 1 and self._articles_seen == 1:
+                self.article_parts.append(data)
 
     def handle_endtag(self, tag):
+        if tag == 'article' and self._article_depth:
+            self._article_depth -= 1
         if tag in {'script', 'style', 'noscript'} and self._skip_depth:
             self._skip_depth -= 1
 
@@ -181,6 +192,11 @@ def verify_public_post(candidate: SearchCandidate, client=None) -> Verification:
                            response=r, final_url=final_url, page_type="http_error",
                            evidence=f"HTTP status {r.status_code}")
 
+        parser = MetaParser()
+        parser.feed(body)
+        post_body = (parser.meta.get("og:description") or parser.meta.get("twitter:description")
+                     or parser.meta.get("description") or "").strip()
+
         private_hits = [marker for marker in PRIVATE_CONTENT_MARKERS if marker in low]
         if private_hits:
             return _result(candidate, "REJECT", "Explicit private-group or membership restriction detected",
@@ -194,23 +210,29 @@ def verify_public_post(candidate: SearchCandidate, client=None) -> Verification:
         login_redirect = any(part in final_path for part in ("/login", "/checkpoint", "/recover"))
         login_hits = [marker for marker in LOGIN_INTERSTITIAL_MARKERS if marker in low]
         unavailable_hits = [marker for marker in GENERIC_UNAVAILABLE_MARKERS if marker in low]
-        if login_redirect or login_hits:
+        # Public posts carry a sign-up bar. That is not a wall when the post's
+        # own description is served and neither it nor the title asks for login.
+        heading = f"{parser.meta.get('og:title', '')} {post_body}".lower()
+        wall = ("you must log in" in low or any(m in heading for m in LOGIN_INTERSTITIAL_MARKERS)
+                or "log into facebook" in heading or not post_body)
+        if login_redirect or (login_hits and wall):
             evidence = ("Redirected to an authentication/checkpoint path" if login_redirect else
                         "Generic login interstitial: " + "; ".join(login_hits))
             return _result(candidate, "PENDING", "Facebook returned a login/interstitial page; post visibility is unverified",
                            response=r, final_url=final_url, page_type="login_interstitial", evidence=evidence)
-        if unavailable_hits:
+        if unavailable_hits and wall:
             return _result(candidate, "PENDING", "Facebook returned a generic unavailable-content message; restriction is unconfirmed",
                            response=r, final_url=final_url, page_type="generic_unavailable",
                            evidence="Matched ambiguous message: " + "; ".join(unavailable_hits))
 
-        parser = MetaParser()
-        parser.feed(body)
         date_value = (parser.meta.get("article:published_time") or
                       parser.meta.get("og:published_time") or
                       (parser.times[0] if parser.times else None))
         post_date = _parse_date(date_value)
-        text = " ".join(parser.text_parts)
+        page_text = " ".join(parser.text_parts).strip()
+        # Analyse only the post's own words. Whole-page text mixes in
+        # navigation and other people's comments.
+        text = post_body or " ".join(" ".join(parser.article_parts).split())
 
         # A title and a long body can describe a group/profile landing page.
         # Require a permalink-shaped final URL before public access can be
@@ -238,10 +260,10 @@ def verify_public_post(candidate: SearchCandidate, client=None) -> Verification:
 
         # A successful HTTP 200 alone is not evidence of a publicly visible post.
         has_post_metadata = bool(parser.meta.get("og:title") or parser.meta.get("twitter:title"))
-        if len(text.strip()) < 80 or not has_post_metadata:
+        if (len(page_text) < 80 and len(text) < 20) or not has_post_metadata:
             return _result(candidate, "PENDING", "HTTP 200 response did not expose identifiable public post content",
                            response=r, final_url=final_url, page_type="unidentified_html",
-                           evidence=f"Text length={len(text.strip())}; identifiable title metadata={has_post_metadata}")
+                           evidence=f"Text length={len(page_text)}; identifiable title metadata={has_post_metadata}")
 
         if post_date is None:
             return _result(candidate, "PENDING", "Public post content was exposed, but publication date could not be verified",

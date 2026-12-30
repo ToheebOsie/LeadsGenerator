@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — Audit fixes
+- Credentials are no longer logged or stored in error text; the Google CSE key is sent in a header.
+- Qualification policy 6: advice is not a request; urgency, payment, location, idioms, service labels, confidence range and provider consistency; curly apostrophes, self-promotion, zero budgets, loose "need ... editor" matches, plain editor requests, scoped negations and "U.S.". Unsent alerts from older policies are held for review.
+- Facebook URLs keep their post ID. Only the post description or first article is analysed. A sign-up bar no longer counts as a login wall. Known publication dates are kept.
+- Shorter renewable discovery lock, per-query error isolation, attempt limit for crashed jobs, Telegram backoff, dashboard score panels stay open.
+
 ## v0.3.11 — Source-evidence fallback and zero-score recovery
 - Fixed the remaining zero-score failure mode: if Gemini/Groq returns empty or unusable evidence quotes, the backend now searches the original post using the deterministic scoring patterns and stores only the exact source excerpt it found.
 - Kept all commercial-intent, negative-request, free-exchange, self-promotion, confidence and notification safeguards in place; empty evidence cannot create a buying signal unless the original post contains the corresponding local pattern.

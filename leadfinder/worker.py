@@ -94,6 +94,8 @@ def _notify_pending(db, notifier, now):
             for chat_id in chat_ids:
                 if chat_id in delivered:
                     continue
+                if hasattr(db, 'telegram_retry_due') and not db.telegram_retry_due(lead['post_url'], chat_id, now):
+                    continue
                 try:
                     if notifier.send_lead_to(chat_id, payload):
                         db.mark_telegram_delivery(lead['post_url'], chat_id, now)
@@ -165,7 +167,8 @@ def process_qualification_batch(db=None, qualifier=None, notifier=None, now=None
     totals = {'claimed': 0, 'completed': 0, 'retried': 0, 'failed': 0, 'notifications_sent': 0, 'lock_busy': False}
     try:
         jobs = database.claim_qualification_batch(
-            settings.ai_batch_size, current, settings.ai_worker_lock_seconds
+            settings.ai_batch_size, current, settings.ai_worker_lock_seconds,
+            max_attempts=settings.ai_max_attempts,
         )
         totals['claimed'] = len(jobs)
         if jobs:
