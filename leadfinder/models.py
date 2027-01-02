@@ -37,6 +37,9 @@ class Verification:
     verified_at: str = ''
     date_eligibility_basis: Optional[str] = None
     date_confidence: Optional[str] = None
+    # Public profile text is kept separate from the post so it can only be used
+    # for deterministic contact-path extraction, never AI qualification evidence.
+    outreach_context: str = ''
 
 
 @dataclass

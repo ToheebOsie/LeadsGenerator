@@ -65,7 +65,7 @@ def test_non_leads_never_notify(text):
     "I need a developmental editor for my novel. I don't need a proofreader yet.",
 ])
 def test_real_requests_notify(text):
-    assert qualify_rules(text)['notification_eligible'] is True
+    assert qualify_rules(text, source_url=URL)['notification_eligible'] is True
 
 
 def test_us_abbreviation_gets_location_points():
@@ -117,14 +117,14 @@ def configure(monkeypatch, path, search, verify=None):
 def test_one_failed_query_does_not_abort_run(tmp_path, monkeypatch):
     class Search:
         def search(self, query, query_id, num):
-            if query_id == 'Q01':
+            if query_id == 'D01':
                 raise RuntimeError('boom')
             return [SearchCandidate('https://www.facebook.com/permalink.php?story_fbid=1&id=2'),
                     SearchCandidate('https://www.facebook.com/permalink.php?story_fbid=3&id=2')]
 
     configure(monkeypatch, str(tmp_path / 'db'), Search(),
               lambda c: Verification('PENDING', False, None, None, None, 'x'))
-    totals = rs.run(query_ids=['Q01', 'Q02'])
+    totals = rs.run(query_ids=['D01', 'D02'])
     assert totals['search_errors'] == 1 and totals['discovered'] == 2
 
 
@@ -138,8 +138,8 @@ def test_rejected_old_post_stays_rejected(tmp_path, monkeypatch):
     path = str(tmp_path / 'db')
     configure(monkeypatch, path, Search(),
               lambda c: Verification('PENDING', True, False, False, next(dates), 'x', 'post text'))
-    rs.run(query_ids=['Q01'])
-    rs.run(query_ids=['Q01'])
+    rs.run(query_ids=['D01'])
+    rs.run(query_ids=['D01'])
     assert LeadDB(path).get_lead(URL)['status'] == 'REJECT'
 
 
@@ -211,7 +211,7 @@ def test_advice_is_not_a_request(text):
     'If anyone can recommend a developmental editor for my novel, I will pay.',
 ])
 def test_own_requests_still_notify(text):
-    assert qualify_rules(text)['notification_eligible'] is True
+    assert qualify_rules(text, source_url=URL)['notification_eligible'] is True
 
 
 @pytest.mark.parametrize('suffix, key, points', [

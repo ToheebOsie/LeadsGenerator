@@ -1,34 +1,35 @@
-# Second Pair Editorial Lead Finder — v0.3.11
+# Second Pair Editorial Lead Finder — v0.4.0
 
-A conservative, public-post-only lead discovery application. It discovers potentially relevant public Facebook posts through Google search, verifies public accessibility, applies date eligibility, and queues eligible posts for controlled AI qualification. It does not contact Facebook users.
+A conservative, public-post-only lead discovery application. It discovers potentially relevant author posts on Facebook, Goodreads, Reddit, Threads, Substack and Instagram through Google-assisted search, verifies public accessibility where platform pages expose enough evidence, applies date eligibility, and queues eligible posts for controlled AI qualification. The application does not log in, bypass access controls or send unsolicited private messages.
 
-## v0.3.11 operating model
+## v0.4.0 operating model
 
-- **Discovery schedule:** runs the first `SEARCH_QUERY_LIMIT` configured search templates across the configured countries at **12:00 UTC** and **21:00 UTC** every day. The dashboard exposes the full query catalogue for manual selection.
+- **Discovery schedule:** runs the first `SEARCH_QUERY_LIMIT` precision search templates across the configured countries at **12:00 UTC** and **21:00 UTC** every day. The v0.4.0 default is 13 queries, covering all five clusters; the dashboard exposes the full catalogue for manual selection.
 - **Persistent qualification queue:** every candidate must pass public-access verification and date eligibility before it can be queued. Post text and job state are stored in SQLite.
 - **AI batches:** the worker sends up to **five candidates in one AI API request**. A batch starts every **five minutes** while the scheduler is running and queued work is available.
 - **Provider selection:** `AI_PROVIDER=gemini`, `groq`, or `rules`. Gemini and Groq use the same prompt, result schema, source-evidence resolver and deterministic 100-point scoring rubric. The provider-suggested numeric score is ignored.
 - **Recovery:** queued work survives process restarts. Expired processing leases are recovered. Failed requests retry with exponential backoff, honouring `Retry-After` when supplied. Each candidate result is matched by its queue job ID, so one missing result does not misassign another lead's score.
 - **Single-flight worker:** a SQLite lease prevents concurrent worker instances from processing overlapping batches. Scheduler execution markers prevent duplicate scheduled slots.
 - **Notification recovery:** qualification is saved before Telegram delivery. A failed Telegram notification does not rerun AI qualification; it remains pending and is retried during a later worker cycle.
-- **Operator dashboard:** a responsive browser dashboard at `/` monitors the scheduler, discovery runs, queue, leads, failed jobs and activity. Manual searches and manual AI batches are persisted as operator requests and executed by the scheduler process.
+- **Operator dashboard:** a responsive browser dashboard at `/` monitors the scheduler, discovery runs, queue, leads, failed jobs and activity. It distinguishes paid-intent leads from diagnostic opportunities and displays extracted outreach routes and a suggested next action. Manual searches and manual AI batches are persisted as operator requests and executed by the scheduler process.
 - **Manual recovery:** dashboard operators can retry eligible failed jobs and pause/resume automatic qualification. Manual one-batch requests remain available while automatic qualification is paused.
 - **Administrative protection:** configure `DASHBOARD_API_TOKEN`; dashboard data and write endpoints require it through the `X-Admin-Token` header. The UI holds the token in session storage for the current browser tab. `/health` remains a minimal unauthenticated health endpoint.
 
 ## Eligibility and safety rules
 
-- Original Facebook publication timestamps take precedence. A verified old timestamp is rejected even when a Google date filter exists.
+- Original publication timestamps exposed by the source platform take precedence. A verified old timestamp is rejected even when a Google date filter exists.
 - If the original timestamp is unavailable, a candidate may pass date eligibility provisionally only when successful search execution records valid rolling `after:` / `before:` operators.
-- Google result dates are stored separately and are never represented as original Facebook dates.
+- Google result dates are stored separately and are never represented as original source-post dates.
 - Missing or malformed search-date provenance remains `PENDING`.
 - Public accessibility is independent and mandatory. Explicit private-group or membership restrictions are rejected; generic login pages, ambiguous unavailable content and temporary errors remain `PENDING`.
-- A successful HTTP response alone does not establish public accessibility. The final URL must identify an individual Facebook content item (supported post/permalink/video/reel/photo formats), and identifiable public post metadata and content are required. Group landing pages are rejected; unknown URL formats remain pending.
-- Only HTTPS Facebook URLs are accepted. No cookies, Facebook credentials, browser profiles, login flows, group joins, private APIs, or access-control bypasses are used.
+- A successful HTTP response alone does not establish public accessibility. Facebook keeps its existing strict individual-permalink and metadata checks. Goodreads verification accepts individual `/topic/show/` threads and isolates the original topic body; Reddit uses its public JSON representation for individual subreddit posts; Threads, Substack and Instagram require identifiable OG description/article content. Login interstitials, missing dates and ambiguous pages remain `PENDING` rather than being called public.
+- Only HTTPS URLs on the configured public-platform hosts are considered. No cookies, social-platform credentials, browser profiles, login flows, group joins, private APIs, or access-control bypasses are used. Facebook's prior strict permalink checks remain unchanged.
 - Only candidates with `status=PASS` and verified public accessibility are enqueued. This preserves the public-access and date gates before AI analysis.
 - The score uses the rubric: buying intent 30, service fit 25, problem specificity 15, willingness to pay 15, readiness/urgency 10, evidenced target-market fit 5. The application ignores model-supplied component numbers and assigns points only after evidence validation. Evidence quotes are resolved to verbatim text from the original post. If a model quote is empty or cannot be matched, deterministic source-pattern fallbacks can locate a bounded exact excerpt from the original post; the model cannot invent evidence. Author residence still requires an explicit source match. Free/unpaid exchanges are excluded from automatic notifications and remain capped at 35. The model cannot infer location from search country.
-- Automatic notifications require all safeguards: an explicit commercial request for a supported editorial service, exact source evidence for the buying and service-fit claims, a score at or above `MIN_LEAD_SCORE`, confidence at or above `AI_MIN_CONFIDENCE` (0.65 by default), public-access verification, and date eligibility. A score alone is never sufficient.
-- Qualifications are classified as **qualified lead**, **potential client**, or **not qualified**. Potential clients require human review and are not automatically notified. Negated requests, explicit free exchanges, and editor self-promotion are excluded. The deterministic `rules` provider applies the same policy and only auto-qualifies clear, high-confidence commercial patterns.
-- Existing qualifications from before v0.3.9 are moved to **manual review** because they do not contain the new evidence quotes; their stored scores and records are preserved, but they are not automatically notified. v0.3.10 records a separate qualification-completion timestamp, so a completed review with a score of zero is visibly distinct from a lead that has not yet been reviewed. The dashboard exposes each score component and the reason points were awarded or withheld. In v0.3.11, operators can explicitly queue up to 500 completed zero-score, publicly verified leads with saved source text for re-evaluation under the current policy. Historical scores remain until each new job completes. Requalified records that pass the current notification safeguards may trigger Telegram alerts, so use this action deliberately.
+- **Qualified paid leads** retain the existing safeguards: an explicit commercial request for a supported editorial service, exact source evidence for buying and service-fit claims, score at or above `MIN_LEAD_SCORE`, confidence at or above `AI_MIN_CONFIDENCE` (0.65 by default), public-access verification, date eligibility and at least one actionable outreach pathway. A score alone is never sufficient.
+- **Diagnostic opportunities** are a separate notification tier for unblocked, evidence-backed manuscript needs in Manuscript Diagnostic, Developmental Editing, Revision Review, Alpha Reading or Beta Reading. They require confidence of at least 0.72, a score of at least 40 (or an extracted Google Docs/Form link), and an actionable pathway. They are explicitly labelled for human review before outreach; a live-document link may also qualify the route when the score is below 40. A diagnostic opportunity is not represented as a paid buyer.
+- Qualifications are classified as **qualified lead**, **diagnostic opportunity**, **potential client**, or **not qualified**. Diagnostic opportunities require human review; potential clients are not automatically notified. Negated requests, explicit free exchanges, and editor self-promotion are excluded. The deterministic `rules` provider applies the same evidence and block rules, but is not calibrated to identify diagnostic opportunities at the AI confidence threshold.
+- Existing qualifications from before v0.3.9 are moved to **manual review** because they do not contain the new evidence quotes; their stored scores and records are preserved, but they are not automatically notified. v0.3.10 records a separate qualification-completion timestamp, so a completed review with a score of zero is visibly distinct from a lead that has not yet been reviewed. The dashboard exposes each score component and the reason points were awarded or withheld. In v0.3.11 and later, operators can explicitly queue up to 500 completed zero-score, publicly verified leads with saved source text for re-evaluation under the current policy. Historical scores remain until each new job completes. Requalified records that pass the current notification safeguards may trigger Telegram alerts, so use this action deliberately.
 - Comment counts are not collected or used for eligibility. Historical columns may remain for compatibility.
 
 ## Stack
@@ -82,7 +83,7 @@ SEARCH_PROVIDER=serper
 SERPER_API_KEY=your_serper_key
 SEARCH_COUNTRIES=us,gb,ca,au
 # Maximum number of search templates per run. Scheduled runs use the first N.
-SEARCH_QUERY_LIMIT=6
+SEARCH_QUERY_LIMIT=13
 SEARCH_RESULTS_PER_QUERY=10
 MAX_POST_AGE_DAYS=30
 MIN_LEAD_SCORE=60
@@ -100,16 +101,19 @@ All schedule times are UTC. Lagos is UTC+1, so the default discovery runs occur 
 
 Keep `.env` private. Serper performs discovery only. Each query includes rolling UTC `after:YYYY-MM-DD` and exclusive `before:YYYY-MM-DD` operators. Search provenance is recorded only after the provider request succeeds. Serper uses its existing `gl` country setting; Google CSE uses `gl` for country-relevant results. Serper's `tbs` parameter is not used.
 
-## Search catalogue and author pain-point expansion
+## Search catalogue and precision clusters
 
-The configured catalogue contains two clearly separated groups:
+The v0.4.0 catalogue contains 13 query templates grouped into five clusters:
 
-- **Existing buying-intent searches (Q01–Q10):** direct requests for editors, beta readers, assessments, proofreading, and related services.
-- **Author pain-point searches (A01–A10):** specific public expressions of conflicting beta feedback, revision uncertainty, reader engagement, comprehension, plot logic, pacing, character development, and ending/payoff problems.
+- **D01–D04 — `direct_paid_hire`:** direct requests to hire editors, developmental/structural editors, line/copy editors, proofreaders and paid alpha/beta readers. The direct-hiring queries exclude common editor self-promotion and free-swap phrases.
+- **G01–G02 — `open_google_docs`:** public posts that share Google Docs or Google Forms links for alpha/beta feedback, critique or ARC intake.
+- **C01–C02 — `direct_email_and_dm_invites`:** public editorial calls that include an email route or explicitly invite a DM/message.
+- **W01–W03 — `diagnostic_and_revision_wedge`:** manuscript assessment, conflicting feedback, revision paralysis and query/full-request rejection pain points.
+- **GR01–GR02 — `goodreads_dedicated_groups`:** Goodreads topic searches focused on editor, assessment, alpha and beta-reading requests.
 
-Each lead stores a query ID (`query_id`), and discovery-run history records the query IDs selected for that run. The dashboard shows each query's ID and descriptive name so results can be attributed to the relevant search. When the same post is returned by multiple selected queries in one run, the first matching query in catalogue order receives attribution; a later successful discovery of that URL can update the stored query ID.
+The default `SEARCH_QUERY_LIMIT=13` schedules all 13 templates. With four configured countries and two daily search slots, this represents up to 104 query-country searches per day before provider retries or manual runs. Reduce the limit if search-provider usage or cost is too high. Manual runs are also subject to the configured maximum. Each lead still stores its first/most-recent query attribution in `query_id`; the current database does not preserve a complete many-to-many list of all query matches.
 
-The default `SEARCH_QUERY_LIMIT=6` preserves the existing scheduled search set (Q01–Q06). The new A01–A10 searches are available in the dashboard for manual runs. To include the entire 20-query catalogue in scheduled runs and allow up to 20 selections per manual run, set `SEARCH_QUERY_LIMIT=20`. This increases search-provider calls and should be done deliberately.
+The search adapter accepts HTTPS results only from `facebook.com`, `goodreads.com`, `reddit.com`, `threads.com`, `threads.net`, `substack.com` and `instagram.com`, including their subdomains. Login, signup, search, tag and hashtag utility paths are discarded before verification. Search-provider country is a relevance hint, not proof of the author's residence.
 
 ## Run the application
 
@@ -200,7 +204,7 @@ The Railway launcher refuses to start if the dashboard token is missing/short or
 
 After deployment:
 
-- Visit `/health` and confirm the response reports version `0.3.11` and qualification policy version `6`.
+- Visit `/health` and confirm the response reports version `0.4.0` and qualification policy version `8`.
 - Open `/` and enter the dashboard token.
 - Confirm the scheduler status changes to **online** after its first heartbeat (normally within one scheduler polling interval).
 - Confirm the SQLite path points to `/app/data/leads.sqlite3` and the volume is mounted at `/app/data`.
@@ -229,11 +233,11 @@ The v0.3.5 upgrade adds the operator request queue, discovery locking/history, a
 
 Jobs move through `QUEUED`, `PROCESSING`, `COMPLETED` or `FAILED`. A worker atomically claims due jobs, increments the attempt count and sets a lease. If the process dies while handling a batch, the lease expires and the jobs return to the queue. After `AI_MAX_ATTEMPTS`, a job is marked `FAILED` and remains available for inspection; it is not silently discarded. A successful qualification result is persisted before its job is marked completed.
 
-Telegram notification failures do not reset a completed qualification. Only leads classified as `qualified_lead`, with `qualification_review_required=0` and `notification_eligible=1`, above `MIN_LEAD_SCORE`, publicly accessible and not yet notified are eligible for Telegram delivery. Each provider response is normalised again by the worker before persistence; supplied total scores and notification flags are ignored. The database stores evidence quotes, classification, review/block reason, provider, model and prompt version for traceability.
+Telegram notification failures do not reset a completed qualification. Only publicly accessible, date-eligible leads with `notification_eligible=1`, `has_actionable_pathway=1` and no prior delivery are eligible for Telegram delivery. Qualified paid leads must also have `qualification_review_required=0` and meet `MIN_LEAD_SCORE`; diagnostic opportunities are a separate tier and are visibly marked for human review. Telegram messages include the post link, extracted email/Google Doc/Form/DM/public-comment routes and the deterministic recommended action. Each provider response is normalised again by the worker before persistence; supplied total scores and notification flags are ignored. The database stores evidence quotes, classification, review/block reason, provider, model and prompt version for traceability.
 
 ## Date provenance
 
-`post_date` continues to mean the original Facebook publication timestamp and is never populated from a Google result date. `date_eligibility_basis` identifies `facebook_timestamp` or `google_search_filter`; `date_confidence` is `high` or `provisional`. Search filter boundaries, exact search query, execution time, provider, provider result date and search country are stored separately.
+`post_date` continues to mean the original publication timestamp supplied by the source platform and is never populated from a Google result date. `date_eligibility_basis` identifies a verified Facebook timestamp (`facebook_timestamp`), a verified timestamp from another supported platform (`source_timestamp`), or provisional search-date provenance (`google_search_filter`); `date_confidence` is `high` or `provisional`. Search filter boundaries, exact search query, execution time, provider, provider result date and search country are stored separately.
 
 ## Tests and verification
 
@@ -242,12 +246,13 @@ pytest -q
 python -m compileall -q leadfinder tests
 ```
 
-The automated suite mocks external HTTP providers. It does not make live Serper, Groq, Gemini, Facebook or Telegram requests. Before deployment, validate configured API keys and quotas with the provider consoles and test against a copy of the deployment SQLite database.
+The automated suite mocks external HTTP providers. It does not make live Serper, Groq, Gemini, Facebook, Goodreads, Reddit, Threads, Substack, Instagram or Telegram requests. Before deployment, validate configured API keys and quotas with the provider consoles and test against a copy of the deployment SQLite database.
 
 ## Known limitations
 
-1. Google date operators are discovery filters, not proof of an original Facebook publication timestamp; provisional eligibility intentionally accepts some false positives.
-2. Anonymous Facebook HTML may change or withhold metadata. Ambiguous accessibility remains pending.
+1. Google date operators are discovery filters, not proof of an original source-platform publication timestamp; provisional eligibility intentionally accepts some false positives.
+2. Anonymous platform HTML and Reddit JSON may change, rate-limit, or withhold metadata. Goodreads/Threads/Instagram pages may return login interstitials, and the verifier deliberately leaves ambiguous accessibility pending.
+3. Search providers can index stale, duplicated or irrelevant results. The six-platform allowlist does not mean every result is public, post-shaped or suitable; verification and manual review remain essential.
 3. Search country is not evidence of the author's actual location.
 4. A failed job after the configured retry limit requires operator review; the dashboard supports manual requeue only while the original eligible candidate text remains available.
 5. The scheduler is a lightweight in-process loop and should run as one persistent service. It is not a distributed scheduler for multiple independent hosts sharing a network filesystem.
@@ -258,7 +263,7 @@ The automated suite mocks external HTTP providers. It does not make live Serper,
 
 ## Version history
 
-- **v0.3.11** — Recovers missing model evidence quotes directly from bounded deterministic patterns in the original post; adds manual re-evaluation for completed zero-score records; fixes the dashboard stylesheet asset; adds live score/review status refresh and requalification visibility.
+- **v0.4.0** — Expands public discovery and verification to Facebook, Goodreads, Reddit, Threads, Substack and Instagram; replaces the broad catalogue with 13 precision queries in five clusters; extracts public outreach pathways; adds a human-review diagnostic-opportunity notification tier; persists contact routes and suggested actions; exposes these in Telegram and the dashboard; adds additive SQLite migrations and regression coverage.
 - **v0.3.10** — Computes deterministic evidence-backed scores; recovers short paraphrased quotes to verbatim source excerpts; persists score explanations and explicit review completion; exposes the score breakdown in the dashboard.
 - **v0.3.9** — Hardens individual Facebook post verification; adds verbatim evidence quotes, evidence-bounded score normalisation, commercial-intent and free/negative/self-promotion safeguards, three lead classifications, confidence-aware notification gates, legacy manual-review migration, and qualification provider/model/prompt traceability.
 - **v0.3.8** — Sorts the recent-leads table by original discovery time, displays local discovery timestamps and adds 25-lead server-side pagination with filtered totals.

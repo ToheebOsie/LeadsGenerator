@@ -73,3 +73,52 @@ def test_build_google_cse_provider_uses_requested_country():
     provider = build_search_provider(cfg, country='ca')
     assert isinstance(provider, GoogleCSE)
     assert provider.gl == 'ca'
+
+
+def test_serper_accepts_supported_platform_hosts_and_rejects_lookalikes_and_utility_paths():
+    links = [
+        'https://www.facebook.com/groups/writers/posts/1',
+        'https://www.goodreads.com/topic/show/22',
+        'https://www.reddit.com/r/indieauthors/comments/abc/post/',
+        'https://www.threads.net/@author/post/xyz',
+        'https://author.substack.com/p/manuscript-update',
+        'https://www.instagram.com/p/ABC123/',
+        'https://reddit.com.evil.test/r/writing/comments/abc/post/',
+        'https://medium.com/@author/post',
+        'https://www.goodreads.com/search?q=editor',
+        'https://www.facebook.com/tag/editing',
+        'https://www.threads.net/login/',
+    ]
+
+    def handler(request):
+        import json
+        return httpx.Response(200, json={'organic': [
+            {'title': 'result', 'link': link, 'snippet': 'snippet'} for link in links
+        ]})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    results = SerperSearch('key', client=client).search('author editor', 'D01')
+    assert [item.url for item in results] == links[:6]
+
+
+def test_google_cse_uses_the_same_multi_platform_host_allowlist():
+    from leadfinder.search import GoogleCSE
+
+    links = [
+        'https://goodreads.com/topic/show/77',
+        'https://old.reddit.com/r/writing/comments/abc/post/',
+        'https://threads.net/@author/post/1',
+        'https://author.substack.com/p/story',
+        'https://instagram.com/p/xyz',
+        'http://www.facebook.com/author/posts/1',
+        'https://www.instagram.com/explore/tags/writing/',
+    ]
+
+    def handler(request):
+        return httpx.Response(200, json={'items': [
+            {'title': 'result', 'link': link, 'snippet': 'snippet'} for link in links
+        ]})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    results = GoogleCSE('key', 'cx', client=client).search('author editor', 'D02')
+    assert [item.url for item in results] == links[:5]

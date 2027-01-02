@@ -141,6 +141,12 @@ def run(query_ids=None, countries=None, trigger='manual'):
                         db.renew_discovery_lock(owner)
                     try:
                         verification = verify_public_post(candidate)
+                        # Search snippets/title and public Reddit profile description are
+                        # used only for deterministic contact-path extraction, not AI scoring.
+                        outreach_context = '\n'.join(
+                            part for part in (candidate.title, candidate.snippet, verification.outreach_context) if part
+                        )[:4000]
+                        verification = replace(verification, outreach_context=outreach_context)
                         # A date once read from the post must survive a later fetch without one.
                         if verification.post_date is None and hasattr(db, 'get_lead'):
                             stored = db.get_lead(candidate.url)
@@ -164,7 +170,9 @@ def run(query_ids=None, countries=None, trigger='manual'):
 
                         db.upsert(candidate, verification, None, now)
                         if verification.status == 'PASS':
-                            if db.enqueue_qualification(candidate.url, verification.post_text, now):
+                            if db.enqueue_qualification(
+                                    candidate.url, verification.post_text, now,
+                                    outreach_context=verification.outreach_context):
                                 totals['queued'] += 1
                     except Exception:
                         totals['candidate_errors'] = totals.get('candidate_errors', 0) + 1

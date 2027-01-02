@@ -1,182 +1,119 @@
 [
   {
-    "id": "Q01",
-    "category": "direct_editor",
+    "id": "D01",
+    "name": "Direct Editor + Platform Contact",
+    "category": "direct_paid_hire",
+    "group": "direct_paid_hire",
+    "group_label": "Cluster 1 · Direct paid hiring",
     "priority": "high",
-    "query": "site:facebook.com (\"looking for an editor\" OR \"need an editor\" OR \"seeking an editor\") (\"novel\" OR \"manuscript\" OR \"fiction\")",
-    "group": "core_buying_intent",
-    "group_label": "Existing buying-intent searches",
-    "name": "Direct Editor"
+    "query": "(site:facebook.com OR site:goodreads.com OR site:reddit.com OR site:threads.com) (\"looking for an editor\" OR \"looking to hire an editor\" OR \"need an editor\" OR \"seeking an editor\") (\"novel\" OR \"manuscript\" OR \"fiction\" OR \"memoir\") -\"I'm an editor\" -\"my editing services\" -\"books are open\" -\"offer editing\" -\"free swap\""
   },
   {
-    "id": "Q02",
-    "category": "paid_beta",
+    "id": "D02",
+    "name": "Developmental & Structural Editing",
+    "category": "direct_paid_hire",
+    "group": "direct_paid_hire",
+    "group_label": "Cluster 1 · Direct paid hiring",
     "priority": "high",
-    "query": "site:facebook.com (\"paid beta reader\" OR \"hiring beta readers\" OR \"willing to pay for beta readers\") (\"novel\" OR \"manuscript\" OR \"fiction\")",
-    "group": "core_buying_intent",
-    "group_label": "Existing buying-intent searches",
-    "name": "Paid Beta"
+    "query": "(site:facebook.com OR site:goodreads.com OR site:reddit.com) (\"developmental editor\" OR \"developmental editing\" OR \"structural editor\") (\"looking for\" OR \"need\" OR \"hiring\" OR \"recommend\" OR \"rates\") (\"novel\" OR \"manuscript\") -\"I'm an editor\" -\"my editing services\" -\"books are open\" -\"offer editing\" -\"free swap\""
   },
   {
-    "id": "Q03",
-    "category": "developmental_editing",
+    "id": "D03",
+    "name": "Line, Copy & Proofreading + Launch",
+    "category": "direct_paid_hire",
+    "group": "direct_paid_hire",
+    "group_label": "Cluster 1 · Direct paid hiring",
     "priority": "high",
-    "query": "site:facebook.com (\"developmental editor\" OR \"developmental editing\") (\"looking for\" OR \"need\" OR \"recommend\")",
-    "group": "core_buying_intent",
-    "group_label": "Existing buying-intent searches",
-    "name": "Developmental Editing"
+    "query": "(site:facebook.com OR site:goodreads.com OR site:reddit.com) (\"line editor\" OR \"copy editor\" OR \"copyeditor\" OR \"proofreader\") (\"looking for\" OR \"need\" OR \"hiring\") (\"book\" OR \"novel\" OR \"manuscript\" OR \"ARC\" OR \"KDP\") -\"I'm an editor\" -\"my editing services\" -\"books are open\" -\"offer editing\" -\"free swap\""
   },
   {
-    "id": "Q04",
-    "category": "diagnostic",
+    "id": "D04",
+    "name": "Paid Alpha & Beta Readers",
+    "category": "direct_paid_hire",
+    "group": "direct_paid_hire",
+    "group_label": "Cluster 1 · Direct paid hiring",
     "priority": "high",
-    "query": "site:facebook.com (\"manuscript assessment\" OR \"manuscript evaluation\") (\"fiction\" OR \"novel\" OR \"story\")",
-    "group": "core_buying_intent",
-    "group_label": "Existing buying-intent searches",
-    "name": "Diagnostic"
+    "query": "(site:facebook.com OR site:goodreads.com OR site:reddit.com OR site:threads.com) (\"paid beta reader\" OR \"paid beta readers\" OR \"paid alpha reader\" OR \"hiring beta readers\" OR \"willing to pay for beta\") (\"novel\" OR \"manuscript\" OR \"fiction\") -\"I'm an editor\" -\"my editing services\" -\"books are open\" -\"offer editing\" -\"free swap\""
   },
   {
-    "id": "Q05",
-    "category": "proofreading",
+    "id": "G01",
+    "name": "Google Docs Alpha/Beta Feedback Calls",
+    "category": "open_google_docs",
+    "group": "open_google_docs",
+    "group_label": "Cluster 2 · Public document links",
     "priority": "high",
-    "query": "site:facebook.com (\"looking for a proofreader\" OR \"need a proofreader\" OR \"hiring a proofreader\") (\"book\" OR \"novel\")",
-    "group": "core_buying_intent",
-    "group_label": "Existing buying-intent searches",
-    "name": "Proofreading"
+    "query": "(site:facebook.com OR site:goodreads.com OR site:reddit.com OR site:threads.com) (\"docs.google.com/document\" OR \"docs.google.com/forms\") (\"beta reader\" OR \"alpha reader\" OR \"feedback\" OR \"first chapter\" OR \"opening pages\" OR \"critique\") (\"novel\" OR \"manuscript\" OR \"draft\")"
   },
   {
-    "id": "Q06",
-    "category": "human_editor",
+    "id": "G02",
+    "name": "Google Forms Beta/ARC Intake",
+    "category": "open_google_docs",
+    "group": "open_google_docs",
+    "group_label": "Cluster 2 · Public document links",
+    "priority": "high",
+    "query": "(site:facebook.com OR site:goodreads.com OR site:threads.com) \"forms.gle\" (\"beta reader\" OR \"alpha reader\" OR \"manuscript\" OR \"novel\") -\"free swap\""
+  },
+  {
+    "id": "C01",
+    "name": "Public Email in an Editorial Call",
+    "category": "direct_email_and_dm_invites",
+    "group": "direct_email_and_dm_invites",
+    "group_label": "Cluster 3 · Explicit contact invitations",
+    "priority": "high",
+    "query": "(site:facebook.com OR site:goodreads.com OR site:substack.com OR site:threads.com) (\"looking for an editor\" OR \"paid beta\" OR \"proofreader\" OR \"manuscript assessment\" OR \"beta reader\") (\"@gmail.com\" OR \"@yahoo.com\" OR \"@outlook.com\" OR \"email me\") (\"novel\" OR \"manuscript\")"
+  },
+  {
+    "id": "C02",
+    "name": "Explicit DM Invitations",
+    "category": "direct_email_and_dm_invites",
+    "group": "direct_email_and_dm_invites",
+    "group_label": "Cluster 3 · Explicit contact invitations",
+    "priority": "high",
+    "query": "(site:facebook.com OR site:threads.com OR site:instagram.com) (\"dm me\" OR \"message me\" OR \"inbox me\") (\"editor\" OR \"proofreader\" OR \"paid beta\" OR \"beta reader\" OR \"manuscript\") (\"novel\" OR \"manuscript\" OR \"draft\") -\"I'm an editor\" -\"books are open\" -\"offer editing\""
+  },
+  {
+    "id": "W01",
+    "name": "Manuscript Assessment & Evaluation",
+    "category": "diagnostic_and_revision_wedge",
+    "group": "diagnostic_and_revision_wedge",
+    "group_label": "Cluster 4 · Diagnostic & revision opportunities",
+    "priority": "high",
+    "query": "(site:facebook.com OR site:goodreads.com OR site:reddit.com) (\"manuscript assessment\" OR \"manuscript evaluation\" OR \"editorial assessment\" OR \"second opinion on my manuscript\") (\"fiction\" OR \"novel\" OR \"story\")"
+  },
+  {
+    "id": "W02",
+    "name": "Conflicting Beta Feedback & Revision Paralysis",
+    "category": "diagnostic_and_revision_wedge",
+    "group": "diagnostic_and_revision_wedge",
+    "group_label": "Cluster 4 · Diagnostic & revision opportunities",
+    "priority": "high",
+    "query": "(site:facebook.com OR site:goodreads.com OR site:reddit.com) (\"conflicting feedback\" OR \"beta readers disagree\" OR \"don't know what to revise\" OR \"not sure what to revise\" OR \"revision priorities\") (\"novel\" OR \"manuscript\" OR \"draft\")"
+  },
+  {
+    "id": "W03",
+    "name": "Query & Full-Request Rejections",
+    "category": "diagnostic_and_revision_wedge",
+    "group": "diagnostic_and_revision_wedge",
+    "group_label": "Cluster 4 · Diagnostic & revision opportunities",
     "priority": "medium",
-    "query": "site:facebook.com (\"human editor\" OR \"editor who does not use AI\") (\"manuscript\" OR \"novel\")",
-    "group": "core_buying_intent",
-    "group_label": "Existing buying-intent searches",
-    "name": "Human Editor"
+    "query": "(site:reddit.com OR site:facebook.com OR site:goodreads.com) (\"form rejections\" OR \"no full requests\" OR \"query rejections\") (\"manuscript\" OR \"opening pages\" OR \"first pages\" OR \"novel\")"
   },
   {
-    "id": "Q07",
-    "category": "beta_reading",
-    "priority": "high",
-    "query": "site:facebook.com (\"looking for beta readers\" OR \"need beta readers\" OR \"seeking beta readers\") (\"paid\" OR \"professional\" OR \"feedback\")",
-    "group": "core_buying_intent",
-    "group_label": "Existing buying-intent searches",
-    "name": "Beta Reading"
-  },
-  {
-    "id": "Q08",
-    "category": "revision_review",
+    "id": "GR01",
+    "name": "Goodreads Editor & Assessment Topics",
+    "category": "goodreads_dedicated_groups",
+    "group": "goodreads_dedicated_groups",
+    "group_label": "Cluster 5 · Goodreads public topics",
     "priority": "medium",
-    "query": "site:facebook.com (\"second opinion on my manuscript\" OR \"fresh pair of eyes\") (\"novel\" OR \"draft\")",
-    "group": "core_buying_intent",
-    "group_label": "Existing buying-intent searches",
-    "name": "Revision Review"
+    "query": "site:goodreads.com/topic/show (\"looking for an editor\" OR \"need an editor\" OR \"developmental editor\" OR \"copy editor\" OR \"proofreader\" OR \"manuscript evaluation\")"
   },
   {
-    "id": "Q09",
-    "category": "story_diagnostic",
+    "id": "GR02",
+    "name": "Goodreads Beta & Alpha Topics",
+    "category": "goodreads_dedicated_groups",
+    "group": "goodreads_dedicated_groups",
+    "group_label": "Cluster 5 · Goodreads public topics",
     "priority": "medium",
-    "query": "site:facebook.com (\"something isn't working in my story\" OR \"what's wrong with my manuscript\")",
-    "group": "core_buying_intent",
-    "group_label": "Existing buying-intent searches",
-    "name": "Story Diagnostic"
-  },
-  {
-    "id": "Q10",
-    "category": "copy_editing",
-    "priority": "high",
-    "query": "site:facebook.com (\"need a copy editor\" OR \"looking for a copy editor\") (\"book\" OR \"novel\")",
-    "group": "core_buying_intent",
-    "group_label": "Existing buying-intent searches",
-    "name": "Copy Editing"
-  },
-  {
-    "id": "A01",
-    "group": "author_pain_points",
-    "group_label": "Author pain-point searches",
-    "name": "Conflicting beta feedback",
-    "category": "feedback_conflict",
-    "priority": "high",
-    "query": "site:facebook.com (\"beta readers disagree\" OR \"conflicting feedback\" OR \"mixed feedback\" OR \"different feedback from beta readers\") (\"novel\" OR \"manuscript\" OR \"draft\")"
-  },
-  {
-    "id": "A02",
-    "group": "author_pain_points",
-    "group_label": "Author pain-point searches",
-    "name": "Overwhelmed by feedback",
-    "category": "feedback_overload",
-    "priority": "medium",
-    "query": "site:facebook.com (\"overwhelmed by beta feedback\" OR \"too much feedback\" OR \"which feedback should I follow\" OR \"which feedback should I take\") (\"novel\" OR \"manuscript\" OR \"draft\")"
-  },
-  {
-    "id": "A03",
-    "group": "author_pain_points",
-    "group_label": "Author pain-point searches",
-    "name": "Revision priorities",
-    "category": "revision_priorities",
-    "priority": "high",
-    "query": "site:facebook.com (\"what should I revise\" OR \"not sure what to revise\" OR \"revision priorities\" OR \"which changes should I make\") (\"novel\" OR \"manuscript\" OR \"story\")"
-  },
-  {
-    "id": "A04",
-    "group": "author_pain_points",
-    "group_label": "Author pain-point searches",
-    "name": "Revision verification",
-    "category": "revision_verification",
-    "priority": "high",
-    "query": "site:facebook.com (\"did my revisions fix\" OR \"did these revisions solve\" OR \"review my revised manuscript\" OR \"fresh read after revisions\") (\"novel\" OR \"manuscript\" OR \"draft\")"
-  },
-  {
-    "id": "A05",
-    "group": "author_pain_points",
-    "group_label": "Author pain-point searches",
-    "name": "Reader engagement and emotional connection",
-    "category": "reader_engagement",
-    "priority": "high",
-    "query": "site:facebook.com (\"readers understand the plot but\" OR \"readers understand what is happening but\" OR \"readers don't care about my characters\" OR \"not emotionally invested\") (\"novel\" OR \"story\" OR \"fiction\")"
-  },
-  {
-    "id": "A06",
-    "group": "author_pain_points",
-    "group_label": "Author pain-point searches",
-    "name": "Reader confusion and comprehension",
-    "category": "reader_comprehension",
-    "priority": "medium",
-    "query": "site:facebook.com (\"readers are confused\" OR \"beta readers are confused\" OR \"readers don't understand what is happening\" OR \"confusing my readers\") (\"novel\" OR \"manuscript\" OR \"chapter\")"
-  },
-  {
-    "id": "A07",
-    "group": "author_pain_points",
-    "group_label": "Author pain-point searches",
-    "name": "Plot logic and continuity problems",
-    "category": "plot_logic",
-    "priority": "high",
-    "query": "site:facebook.com (\"plot holes I can't find\" OR \"plot doesn't make sense\" OR \"story logic\" OR \"cause and effect\" OR \"plot inconsistencies\") (\"novel\" OR \"manuscript\" OR \"draft\")"
-  },
-  {
-    "id": "A08",
-    "group": "author_pain_points",
-    "group_label": "Author pain-point searches",
-    "name": "Middle-of-book pacing",
-    "category": "pacing_diagnosis",
-    "priority": "medium",
-    "query": "site:facebook.com (\"sagging middle\" OR \"slow middle\" OR \"novel loses momentum\" OR \"pacing drops off\") (\"novel\" OR \"manuscript\" OR \"draft\")"
-  },
-  {
-    "id": "A09",
-    "group": "author_pain_points",
-    "group_label": "Author pain-point searches",
-    "name": "Character motivation and development",
-    "category": "character_development",
-    "priority": "medium",
-    "query": "site:facebook.com (\"character motivation doesn't make sense\" OR \"unclear character motivations\" OR \"character arc isn't working\" OR \"passive protagonist\") (\"novel\" OR \"story\" OR \"draft\")"
-  },
-  {
-    "id": "A10",
-    "group": "author_pain_points",
-    "group_label": "Author pain-point searches",
-    "name": "Ending and payoff problems",
-    "category": "ending_payoff",
-    "priority": "medium",
-    "query": "site:facebook.com (\"rushed ending\" OR \"ending feels unearned\" OR \"ending doesn't feel earned\" OR \"weak payoff\") (\"novel\" OR \"story\" OR \"manuscript\")"
+    "query": "site:goodreads.com/topic/show (\"looking for beta readers\" OR \"need beta readers\" OR \"alpha reader\") (\"novel\" OR \"manuscript\" OR \"fiction\") -\"free swap\""
   }
 ]

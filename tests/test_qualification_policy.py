@@ -34,7 +34,7 @@ def _model_result(text, *, intent='explicit_request', confidence=0.95):
 
 def test_clear_paid_beta_request_is_a_qualified_lead():
     text = "I am seeking a paid beta reader because my novel's middle is dragging; I am based in Canada and plan to publish next month."
-    result = normalise_qualification(_model_result(text), text)
+    result = normalise_qualification(_model_result(text), text, source_url='https://www.facebook.com/author/posts/test')
     assert result['qualification_classification'] == 'qualified_lead'
     assert result['notification_eligible'] is True
     # 'paid beta reader' establishes the paid service request, not separate
@@ -110,7 +110,7 @@ def test_rules_provider_blocks_editor_self_promotion():
 
 
 def test_rules_provider_can_recognise_clear_paid_professional_request():
-    result = qualify_rules('I am looking to hire a developmental editor for my novel.')
+    result = qualify_rules('I am looking to hire a developmental editor for my novel.', source_url='https://www.facebook.com/author/posts/test')
     assert result['qualification_classification'] == 'qualified_lead'
     assert result['notification_eligible'] is True
     assert result['score'] >= 60
@@ -241,7 +241,7 @@ def test_rules_provider_recognises_feedback_reconciliation_as_potential_client()
 def test_verified_commercial_quote_overrides_model_problem_discussion_label():
     text = 'I am seeking a paid beta reader because my novel is not engaging.'
     result_data = _model_result(text, intent='problem_discussion')
-    result = normalise_qualification(result_data, text)
+    result = normalise_qualification(result_data, text, source_url='https://www.facebook.com/author/posts/test')
     assert result['intent'] == 'explicit_request'
     assert result['qualification_classification'] == 'qualified_lead'
     assert result['notification_eligible'] is True
@@ -279,7 +279,7 @@ def test_paraphrased_model_quotes_resolve_to_verbatim_source_and_do_not_zero_sco
         'author_location': 'I am based in Canada',
     }
 
-    result = normalise_qualification(result_data, text)
+    result = normalise_qualification(result_data, text, source_url='https://www.facebook.com/author/posts/test')
 
     assert result['score'] == 85
     assert result['qualification_classification'] == 'qualified_lead'
@@ -346,7 +346,7 @@ def test_empty_model_evidence_is_recovered_from_source_patterns_instead_of_zeroi
     )}
     data['score_breakdown'] = {key: 0 for key in data['score_breakdown']}
 
-    result = normalise_qualification(data, text)
+    result = normalise_qualification(data, text, source_url='https://www.facebook.com/author/posts/test')
 
     assert result['score'] == 100
     assert result['qualification_classification'] == 'qualified_lead'

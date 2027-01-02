@@ -53,7 +53,11 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS leads(
  search_query TEXT,
  search_executed_at TEXT,
  search_provider TEXT,
- search_result_date TEXT
+ search_result_date TEXT,
+ outreach_context TEXT,
+ outreach_pathways_json TEXT,
+ has_actionable_pathway INTEGER NOT NULL DEFAULT 0,
+ recommended_action TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_leads_first_seen_desc
  ON leads(first_seen_at DESC,id DESC);
@@ -64,6 +68,7 @@ CREATE TABLE IF NOT EXISTS qualification_jobs(
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  post_url TEXT NOT NULL UNIQUE,
  post_text TEXT NOT NULL,
+ outreach_context TEXT NOT NULL DEFAULT '',
  status TEXT NOT NULL DEFAULT 'QUEUED',
  attempt_count INTEGER NOT NULL DEFAULT 0,
  next_attempt_at TEXT NOT NULL,
@@ -192,6 +197,10 @@ MIGRATIONS = {
     "qualification_provider": "ALTER TABLE leads ADD COLUMN qualification_provider TEXT",
     "qualification_model": "ALTER TABLE leads ADD COLUMN qualification_model TEXT",
     "qualification_prompt_version": "ALTER TABLE leads ADD COLUMN qualification_prompt_version TEXT",
+    "outreach_context": "ALTER TABLE leads ADD COLUMN outreach_context TEXT",
+    "outreach_pathways_json": "ALTER TABLE leads ADD COLUMN outreach_pathways_json TEXT",
+    "has_actionable_pathway": "ALTER TABLE leads ADD COLUMN has_actionable_pathway INTEGER NOT NULL DEFAULT 0",
+    "recommended_action": "ALTER TABLE leads ADD COLUMN recommended_action TEXT",
 }
 
 
@@ -214,6 +223,9 @@ class LeadDB:
         for column, sql in MIGRATIONS.items():
             if column not in columns:
                 self.conn.execute(sql)
+        queue_columns = {row[1] for row in self.conn.execute("PRAGMA table_info(qualification_jobs)")}
+        if 'outreach_context' not in queue_columns:
+            self.conn.execute("ALTER TABLE qualification_jobs ADD COLUMN outreach_context TEXT NOT NULL DEFAULT ''")
         # Existing AI decisions predate verbatim evidence and the stronger
         # notification policy. Preserve their scores for inspection, but keep
         # them out of automatic Telegram delivery until a human reviews them.
@@ -259,6 +271,19 @@ class LeadDB:
         date_value = _as_utc(post_date).isoformat() if post_date else None
         age = int((current - _as_utc(post_date)).total_seconds() // 86400) if post_date else None
         qualification = qualification or {}
+        transient = verification.status == 'PENDING' and (
+            verification.page_type == 'fetch_error'
+            or verification.http_status == 429
+            or (verification.http_status or 0) >= 500
+        )
+        if transient:
+            kept = self.conn.execute(
+                "UPDATE leads SET last_checked_at=? WHERE post_url=? AND status='PASS'",
+                (current.isoformat(), candidate.url),
+            )
+            if kept.rowcount:
+                self.conn.commit()
+                return
         values = (
             candidate.url,
             candidate.title,
@@ -294,6 +319,7 @@ class LeadDB:
             getattr(candidate, "search_executed_at", None),
             getattr(candidate, "search_provider", None),
             getattr(candidate, "search_result_date", None),
+            getattr(verification, "outreach_context", ""),
         )
         self.conn.execute(
             """INSERT INTO leads(
@@ -304,8 +330,8 @@ class LeadDB:
                 verification_requested_url,verification_final_url,verification_page_type,
                 verification_evidence,verification_checked_at,date_eligibility_basis,
                 search_date_filter_start,search_date_filter_end,date_confidence,
-                search_query,search_executed_at,search_provider,search_result_date
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                search_query,search_executed_at,search_provider,search_result_date,outreach_context
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(post_url) DO UPDATE SET
                 title=excluded.title,
                 snippet=excluded.snippet,
@@ -338,7 +364,8 @@ class LeadDB:
                 search_query=excluded.search_query,
                 search_executed_at=excluded.search_executed_at,
                 search_provider=excluded.search_provider,
-                search_result_date=excluded.search_result_date""",
+                search_result_date=excluded.search_result_date,
+                outreach_context=COALESCE(NULLIF(excluded.outreach_context,''),leads.outreach_context)""",
             values,
         )
         if qualification.get("score") is not None:
@@ -404,7 +431,7 @@ class LeadDB:
         )
         self.conn.commit()
 
-    def enqueue_qualification(self, url, post_text, now=None):
+    def enqueue_qualification(self, url, post_text, now=None, outreach_context=''):
         """Queue a verified candidate once; the source text survives process restarts."""
         current = _as_utc(now or datetime.now(timezone.utc)).isoformat()
         if not post_text or not post_text.strip():
@@ -420,9 +447,9 @@ class LeadDB:
             return False
         cursor = self.conn.execute(
             """INSERT OR IGNORE INTO qualification_jobs(
-                post_url,post_text,status,attempt_count,next_attempt_at,created_at,updated_at
-            ) VALUES(?,?,'QUEUED',0,?,?,?)""",
-            (url, post_text, current, current, current),
+                post_url,post_text,outreach_context,status,attempt_count,next_attempt_at,created_at,updated_at
+            ) VALUES(?,?,?,'QUEUED',0,?,?,?)""",
+            (url, post_text, str(outreach_context or '')[:4000], current, current, current),
         )
         self.conn.commit()
         return cursor.rowcount == 1
@@ -472,7 +499,7 @@ class LeadDB:
                 (current_text, current_text),
             )
             rows = self.conn.execute(
-                """SELECT id,post_url,post_text,attempt_count FROM qualification_jobs
+                """SELECT id,post_url,post_text,outreach_context,attempt_count FROM qualification_jobs
                    WHERE status='QUEUED' AND next_attempt_at<=?
                    ORDER BY created_at,id LIMIT ?""",
                 (current_text, max(1, int(limit))),
@@ -489,7 +516,7 @@ class LeadDB:
                 return []
             placeholders = ','.join('?' for _ in claimed_ids)
             claimed = self.conn.execute(
-                f"""SELECT id,post_url,post_text,attempt_count FROM qualification_jobs
+                f"""SELECT id,post_url,post_text,outreach_context,attempt_count FROM qualification_jobs
                     WHERE id IN ({placeholders}) AND status='PROCESSING' ORDER BY created_at,id""",
                 claimed_ids,
             ).fetchall()
@@ -501,11 +528,14 @@ class LeadDB:
 
     def complete_qualification_job(self, job_id, now=None):
         current = _as_utc(now or datetime.now(timezone.utc)).isoformat()
+        row = self.conn.execute('SELECT post_url FROM qualification_jobs WHERE id=?', (job_id,)).fetchone()
         self.conn.execute(
-            """UPDATE qualification_jobs SET status='COMPLETED',post_text='',locked_until=NULL,
+            """UPDATE qualification_jobs SET status='COMPLETED',post_text='',outreach_context='',locked_until=NULL,
                last_error=NULL,completed_at=?,updated_at=? WHERE id=? AND status='PROCESSING'""",
             (current, current, job_id),
         )
+        if row is not None:
+            self.conn.execute('UPDATE leads SET outreach_context=NULL WHERE post_url=?', (row['post_url'],))
         self.conn.commit()
 
     def fail_qualification_jobs(self, job_ids, error, max_attempts=5, retry_delay_seconds=300, now=None):
@@ -530,10 +560,14 @@ class LeadDB:
     def save_qualification(self, url, qualification):
         classification = qualification.get('qualification_classification', 'not_qualified')
         review_required = bool(qualification.get('qualification_review_required', False))
+        has_actionable_pathway = bool(qualification.get('has_actionable_pathway', False))
         notification_eligible = bool(
             qualification.get('notification_eligible', False)
-            and classification == 'qualified_lead'
-            and not review_required
+            and has_actionable_pathway
+            and (
+                (classification == 'qualified_lead' and not review_required)
+                or classification == 'diagnostic_opportunity'
+            )
         )
         completed_at = datetime.now(timezone.utc).isoformat()
         self.conn.execute(
@@ -541,7 +575,8 @@ class LeadDB:
                score_breakdown=?,score_explanations=?,confidence=?,evidence_quotes=?,qualification_classification=?,
                notification_eligible=?,qualification_review_required=?,qualification_block_reason=?,
                qualification_provider=?,qualification_model=?,qualification_prompt_version=?,
-               qualification_completed_at=?,last_checked_at=? WHERE post_url=?""",
+               qualification_completed_at=?,last_checked_at=?,outreach_pathways_json=?,
+               has_actionable_pathway=?,recommended_action=? WHERE post_url=?""",
             (qualification.get('service_match'), qualification.get('intent'),
              qualification.get('summary'), qualification.get('evidence'),
              qualification.get('score'), json.dumps(qualification.get('score_breakdown', {})),
@@ -553,7 +588,8 @@ class LeadDB:
              qualification.get('qualification_block_reason'),
              qualification.get('qualification_provider'), qualification.get('qualification_model'),
              qualification.get('qualification_prompt_version'),
-             completed_at, completed_at, url),
+             completed_at, completed_at, json.dumps(qualification.get('outreach_pathways', {})),
+             int(has_actionable_pathway), qualification.get('recommended_action'), url),
         )
         self.conn.commit()
 
@@ -562,16 +598,28 @@ class LeadDB:
         return dict(row) if row else None
 
     def list_pending_notifications(self, min_score=60, limit=50):
-        return [dict(row) for row in self.conn.execute(
+        rows = self.conn.execute(
             """SELECT * FROM leads WHERE status='PASS' AND public_access_verified=1
-               AND qualification_classification='qualified_lead'
-               AND qualification_review_required=0 AND notification_eligible=1
-               AND lead_score>=? AND notified_at IS NULL
+               AND notification_eligible=1 AND has_actionable_pathway=1 AND notified_at IS NULL
+               AND (
+                    (qualification_classification='qualified_lead'
+                     AND qualification_review_required=0 AND lead_score>=?)
+                    OR qualification_classification='diagnostic_opportunity'
+               )
                ORDER BY (SELECT COALESCE(MAX(t.attempts),0) FROM telegram_deliveries t
                          WHERE t.post_url=leads.post_url AND t.delivered_at IS NULL),
                         last_checked_at LIMIT ?""",
             (min_score, max(1, int(limit))),
-        )]
+        ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            try:
+                item['outreach_pathways'] = json.loads(item.get('outreach_pathways_json') or '{}')
+            except (TypeError, ValueError):
+                item['outreach_pathways'] = {}
+            result.append(item)
+        return result
 
     def qualification_queue_status(self):
         counts = {row['status']: row['count'] for row in self.conn.execute(
@@ -878,7 +926,7 @@ class LeadDB:
         self.conn.execute('BEGIN IMMEDIATE')
         try:
             rows = self.conn.execute(
-                """SELECT l.post_url,l.evidence,l.first_seen_at
+                """SELECT l.post_url,l.evidence,l.first_seen_at,l.title,l.snippet,l.outreach_pathways_json
                    FROM leads l
                    WHERE l.status='PASS' AND l.public_access_verified=1
                      AND l.lead_score=0 AND l.qualification_completed_at IS NOT NULL
@@ -894,17 +942,25 @@ class LeadDB:
             ).fetchall()
             queued = 0
             for row in rows:
+                try:
+                    paths = json.loads(row['outreach_pathways_json'] or '{}')
+                    saved = [*paths.get('emails', []), *paths.get('google_docs', [])]
+                except (TypeError, ValueError, AttributeError):
+                    saved = []
+                context = '\n'.join(
+                    str(part) for part in (row['title'], row['snippet'], *saved) if part)[:4000]
                 cursor = self.conn.execute(
                     """INSERT INTO qualification_jobs(
-                           post_url,post_text,status,attempt_count,next_attempt_at,
+                           post_url,post_text,outreach_context,status,attempt_count,next_attempt_at,
                            created_at,updated_at,locked_until,last_error,completed_at
-                       ) VALUES(?,?,'QUEUED',0,?,?,?,NULL,NULL,NULL)
+                       ) VALUES(?,?,?,'QUEUED',0,?,?,?,NULL,NULL,NULL)
                        ON CONFLICT(post_url) DO UPDATE SET
-                           post_text=excluded.post_text,status='QUEUED',attempt_count=0,
+                           post_text=excluded.post_text,outreach_context=excluded.outreach_context,
+                           status='QUEUED',attempt_count=0,
                            next_attempt_at=excluded.next_attempt_at,locked_until=NULL,
                            last_error=NULL,updated_at=excluded.updated_at,completed_at=NULL
                        WHERE qualification_jobs.status NOT IN ('QUEUED','PROCESSING')""",
-                    (row['post_url'], row['evidence'], current_text, current_text, current_text),
+                    (row['post_url'], row['evidence'], context, current_text, current_text, current_text),
                 )
                 if cursor.rowcount != 1:
                     continue
@@ -988,7 +1044,7 @@ class LeadDB:
                        score_explanations,confidence,qualification_classification,notification_eligible,
                        qualification_review_required,qualification_block_reason,evidence_quotes,
                        qualification_provider,qualification_model,qualification_prompt_version,
-                       qualification_completed_at,
+                       qualification_completed_at,outreach_pathways_json,has_actionable_pathway,recommended_action,
                        CASE WHEN qualification_completed_at IS NOT NULL THEN 'completed' ELSE 'pending' END AS qualification_review_status,
                        (SELECT q.status FROM qualification_jobs q WHERE q.post_url=leads.post_url LIMIT 1) AS qualification_job_status,
                        source_country AS search_country,

@@ -84,3 +84,50 @@ def test_legacy_environment_variable_supports_comma_separated_ids(monkeypatch):
     monkeypatch.delenv('TELEGRAM_CHAT_IDS', raising=False)
     monkeypatch.setenv('TELEGRAM_CHAT_ID', ' 111, 222, ')
     assert _telegram_chat_ids() == ('111', '222')
+
+
+def test_telegram_notification_renders_clickable_contact_and_source_links(monkeypatch):
+    captured = {}
+
+    def fake_post(url, json, timeout):
+        captured['payload'] = json
+        class Response:
+            def raise_for_status(self):
+                return None
+        return Response()
+
+    monkeypatch.setattr(httpx, 'post', fake_post)
+    lead = {
+        **LEAD,
+        'qualification_classification': 'diagnostic_opportunity',
+        'outreach_pathways': {
+            'emails': ['author@novelmail.co.uk'],
+            'google_docs': ['https://docs.google.com/document/d/abc123/edit'],
+            'dm_invited': True,
+            'public_comment_platform': 'goodreads',
+        },
+        'recommended_action': 'Review the opening pages and offer constructive feedback.',
+    }
+    notifier = TelegramNotifier('test-token', 'test-chat')
+    assert notifier.send_lead(lead) is True
+    payload = captured['payload']
+    assert payload['parse_mode'] == 'HTML'
+    assert 'mailto:author@novelmail.co.uk' in payload['text']
+    assert 'href="https://docs.google.com/document/d/abc123/edit"' in payload['text']
+    assert 'href="https://www.facebook.com/post/1"' in payload['text']
+    assert 'Diagnostic opportunity · human review before outreach' in payload['text']
+    assert 'Review the opening pages' in payload['text']
+
+
+def test_telegram_formatter_escapes_untrusted_post_content():
+    lead = {
+        **LEAD,
+        'summary': '<script>alert("x")</script> & other text',
+        'outreach_pathways': {'emails': ['author@novelmail.co.uk<script>'],
+                              'google_docs': ['javascript:alert(1)'],
+                              'dm_invited': False, 'public_comment_platform': None},
+    }
+    message = TelegramNotifier._message(lead)
+    assert '<script>' not in message
+    assert 'javascript:alert(1)' not in message
+    assert '&lt;script&gt;' in message

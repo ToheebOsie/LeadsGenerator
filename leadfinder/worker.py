@@ -87,6 +87,9 @@ def _notify_pending(db, notifier, now):
             'date_eligibility_basis': lead.get('date_eligibility_basis'),
             'search_date_filter_start': lead.get('search_date_filter_start'),
             'search_date_filter_end': lead.get('search_date_filter_end'),
+            'qualification_classification': lead.get('qualification_classification'),
+            'outreach_pathways': lead.get('outreach_pathways', {}),
+            'recommended_action': lead.get('recommended_action'),
         }
 
         if supports_recipient_delivery and hasattr(db, 'list_telegram_delivered_recipients'):
@@ -220,6 +223,8 @@ def process_qualification_batch(db=None, qualifier=None, notifier=None, now=None
                             job['post_text'],
                             min_confidence=getattr(settings, 'ai_min_confidence', 0.65),
                             min_score=settings.min_lead_score,
+                            source_url=job['post_url'],
+                            outreach_context=job.get('outreach_context', ''),
                         )
                         provider_name = str(getattr(settings, 'ai_provider', 'unknown')).lower()
                         if provider_name == 'gemini':

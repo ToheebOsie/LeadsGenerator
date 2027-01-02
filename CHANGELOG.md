@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased — second audit fixes
+- "I don't have the budget for an editor" and similar are no longer read as buying or payment signals.
+- Past hires, "already found beta readers, now need an editor" and "unpaid leave" no longer block real requests.
+- Goodreads replies are no longer captured after a `<br>` or `<img>` in the topic body.
+- Threads, Instagram and Substack accept only post-shaped URLs. threads.com is supported.
+- Reddit, Goodreads, Instagram and Threads URL variants share one identity.
+- Temporary fetch errors no longer downgrade a passed lead; zero-score rechecks keep contact routes.
+- The qualification worker uses the current time after a long search.
+- Qualification policy 8: unsent alerts from older policies are held for review.
+
+## v0.4.0 — Multi-platform precision discovery and outreach pathways
+- Replaced the prior broad query catalogue with 13 search templates in five precision clusters: direct paid hiring, public Google Docs/Forms, explicit email/DM invitations, diagnostic/revision opportunities and Goodreads topics. Direct-hiring templates include negative exclusions for common editor advertising and unpaid-swap language.
+- Added normalized HTTPS host allowlisting for Facebook, Goodreads, Reddit, Threads, Substack and Instagram, with early rejection of login/signup/search/tag utility paths.
+- Preserved Facebook's existing strict public-post verification. Added conservative Goodreads topic parsing, Reddit public JSON verification (including UTC publication dates and best-effort public author-description inspection), and OG/article verification for Threads, Substack and Instagram. Login interstitials and missing dates remain pending.
+- Added deterministic extraction of published email addresses, Google Docs/Forms links, explicit DM invitations and public Facebook/Goodreads comment routes. Profile description and search snippet text are used only for contact-route extraction, never AI buying-intent evidence.
+- Added the separate `diagnostic_opportunity` tier. Qualified-paid criteria are unchanged; both alert tiers require a persisted actionable outreach path. Diagnostic alerts are labelled for human review and carry a deterministic recommended action.
+- Extended the SQLite lead/job schema with additive migrations for contact context, extracted pathways and recommended actions; cleared temporary contact context after qualification while retaining extracted routes.
+- Updated Telegram notifications and the dashboard to surface lead type, contact routes and recommended next actions. Bumped qualification policy version to 7.
+- Added platform, query-config, outreach extraction, notification-gate and diagnostic-tier tests.
+- Generalized high-confidence date provenance for non-Facebook source timestamps while retaining the legacy Facebook marker; a generic Reddit profile bio no longer counts as a post-specific DM invitation.
+
+
 ## Unreleased — Audit fixes
 - Credentials are no longer logged or stored in error text; the Google CSE key is sent in a header.
 - Qualification policy 6: advice is not a request; urgency, payment, location, idioms, service labels, confidence range and provider consistency; curly apostrophes, self-promotion, zero budgets, loose "need ... editor" matches, plain editor requests, scoped negations and "U.S.". Unsent alerts from older policies are held for review.

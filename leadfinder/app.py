@@ -137,6 +137,9 @@ def admin_overview():
         potential_count = database.conn.execute(
             "SELECT COUNT(*) AS count FROM leads WHERE qualification_classification='potential_client'"
         ).fetchone()['count']
+        diagnostic_count = database.conn.execute(
+            "SELECT COUNT(*) AS count FROM leads WHERE qualification_classification='diagnostic_opportunity'"
+        ).fetchone()['count']
         review_count = database.conn.execute(
             'SELECT COUNT(*) AS count FROM leads WHERE qualification_review_required=1'
         ).fetchone()['count']
@@ -176,6 +179,7 @@ def admin_overview():
                 'rejected': lead_counts.get('REJECT', 0),
                 'qualified': qualified_count,
                 'potential_clients': potential_count,
+                'diagnostic_opportunities': diagnostic_count,
                 'review_required': review_count,
                 'notifications_sent': notified_count,
             },

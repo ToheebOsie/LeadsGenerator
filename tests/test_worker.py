@@ -182,7 +182,7 @@ def test_paused_worker_still_retries_pending_telegram_notifications(tmp_path, mo
             'readiness_urgency': '', 'author_location': '',
         },
         'confidence': 0.9,
-    }, source))
+    }, source, source_url='https://www.facebook.com/author/posts/worker-0'))
     db.set_operational_setting('qualification_paused', 'true')
     notifier = FakeNotifier()
 
@@ -396,7 +396,7 @@ def test_worker_recovers_empty_model_evidence_quotes_from_original_post_and_pers
     assert stored['qualification_classification'] == 'qualified_lead'
     assert stored['notification_eligible'] == 1
     assert stored['qualification_completed_at'] is not None
-    assert stored['qualification_prompt_version'] == '6'
+    assert stored['qualification_prompt_version'] == '8'
     assert notifier.sent and notifier.sent[0]['score'] == 85
     import json
     explanations = json.loads(stored['score_explanations'])

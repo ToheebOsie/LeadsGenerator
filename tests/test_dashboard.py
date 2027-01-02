@@ -37,8 +37,12 @@ def test_dashboard_root_serves_operator_ui():
     assert 'score_explanations' in js.text
     assert 'qualification_review_status' in js.text
     assert 'Recheck queued' in js.text
+    assert 'diagnostic_opportunity' in js.text
+    assert 'lead-outreach' in js.text
     css = client.get('/static/dashboard.css')
     assert '.score-inspector' in css.text
+    assert '.qualification-diagnostic_opportunity' in css.text
+    assert '.lead-outreach' in css.text
     assert '(() =>' not in css.text
 
 
@@ -51,8 +55,8 @@ def test_admin_routes_require_dashboard_token(tmp_path, monkeypatch):
     assert response.status_code == 200
     assert response.json()['qualification']['provider'] == 'gemini'
     health = client.get('/health').json()
-    assert health['version'] == '0.3.11'
-    assert health['qualification_policy_version'] == '6'
+    assert health['version'] == '0.4.0'
+    assert health['qualification_policy_version'] == '8'
 
 
 def test_manual_search_is_persisted_and_country_query_selection_validated(tmp_path, monkeypatch):
@@ -294,3 +298,36 @@ def test_admin_can_queue_completed_zero_score_leads_for_requalification(tmp_path
     assert response.json()['queued'] == 1
     assert client.get('/admin/leads', headers=headers).json()['leads'][0]['qualification_job_status'] == 'QUEUED'
     assert client.post('/admin/leads/requalify-zero-scores', headers=headers, json={}).json()['queued'] == 0
+
+
+def test_overview_counts_diagnostic_opportunities_and_admin_leads_include_outreach_routes(tmp_path, monkeypatch):
+    import json
+    from datetime import datetime, timezone
+    from leadfinder.models import SearchCandidate, Verification
+
+    monkeypatch.setattr(dashboard, 'settings', _settings(tmp_path))
+    db = LeadDB(str(tmp_path / 'dashboard.sqlite3'))
+    url = 'https://www.reddit.com/r/writing/comments/diagnostic/post/'
+    db.upsert(SearchCandidate(url, title='Manuscript feedback'), Verification(
+        'PASS', True, False, False, datetime(2026, 12, 29, tzinfo=timezone.utc),
+        'verified', 'My novel needs developmental feedback.',
+    ))
+    pathways = {'emails': ['author@novelmail.co.uk'], 'google_docs': [], 'dm_invited': False,
+                'public_comment_platform': None}
+    db.save_qualification(url, {
+        'service_match': 'Manuscript Diagnostic', 'intent': 'problem_discussion',
+        'summary': 'A diagnostic opportunity.', 'score': 40, 'confidence': 0.9,
+        'qualification_classification': 'diagnostic_opportunity',
+        'qualification_review_required': True, 'notification_eligible': True,
+        'has_actionable_pathway': True, 'outreach_pathways': pathways,
+        'recommended_action': 'Send a personalized email.',
+    })
+
+    client = TestClient(dashboard.app)
+    headers = {'X-Admin-Token': 'test-dashboard-token'}
+    overview = client.get('/admin/overview', headers=headers).json()
+    leads = client.get('/admin/leads', headers=headers).json()['leads']
+    assert overview['leads']['diagnostic_opportunities'] == 1
+    assert leads[0]['has_actionable_pathway'] == 1
+    assert json.loads(leads[0]['outreach_pathways_json'])['emails'] == ['author@novelmail.co.uk']
+    assert leads[0]['recommended_action'] == 'Send a personalized email.'

@@ -220,6 +220,7 @@ def test_pending_telegram_notifications_require_evidence_backed_eligibility(tmp_
         'service_match': 'Beta Reading', 'intent': 'explicit_request', 'summary': 'Evidence-backed buyer',
         'evidence': 'Post text', 'score': 85, 'score_breakdown': {}, 'confidence': 0.9,
         'qualification_classification': 'qualified_lead', 'notification_eligible': True,
+        'has_actionable_pathway': True, 'outreach_pathways': {'public_comment_platform': 'facebook'},
         'evidence_quotes': {'buying_intent': 'paid beta reader'},
     })
     assert len(db.list_pending_notifications(60)) == 1
@@ -263,6 +264,7 @@ def test_database_notification_gate_requires_qualified_classification_and_no_rev
         'service_match': 'Beta Reading', 'intent': 'explicit_request', 'summary': 'Qualified lead',
         'score': 99, 'confidence': 0.99, 'qualification_classification': 'qualified_lead',
         'qualification_review_required': False, 'notification_eligible': True,
+        'has_actionable_pathway': True, 'outreach_pathways': {'public_comment_platform': 'facebook'},
     })
     assert len(db.list_pending_notifications(60)) == 1
 
@@ -375,7 +377,7 @@ def test_completed_zero_score_reviews_can_be_requeued_with_original_post_text(tm
         'confidence': 0.9, 'qualification_classification': 'not_qualified',
         'notification_eligible': False, 'qualification_review_required': False,
         'qualification_block_reason': 'No supported service evidence.',
-        'qualification_prompt_version': '6',
+        'qualification_prompt_version': '8',
     })
     db.complete_qualification_job(claimed[0]['id'], now)
     # A current-policy zero is not repeatedly requeued by the legacy-recovery action.
@@ -408,3 +410,62 @@ def test_zero_score_requeue_skips_unverified_notified_missing_text_and_active_jo
     add('https://www.facebook.com/posts/active-zero', 'active source', create_job=True)
 
     assert db.requeue_zero_score_qualifications(limit=500, now=now) == 0
+
+
+def test_database_migrates_v0311_schema_with_outreach_columns_additively(tmp_path):
+    import sqlite3
+    from leadfinder.db import SCHEMA, QUEUE_SCHEMA
+
+    path = tmp_path / 'v0311-existing.sqlite3'
+    old_lead_schema = SCHEMA.replace(
+        ' search_result_date TEXT,\n outreach_context TEXT,\n outreach_pathways_json TEXT,\n'
+        ' has_actionable_pathway INTEGER NOT NULL DEFAULT 0,\n recommended_action TEXT\n',
+        ' search_result_date TEXT\n',
+    )
+    old_queue_schema = QUEUE_SCHEMA.replace(" outreach_context TEXT NOT NULL DEFAULT '',\n", '')
+    connection = sqlite3.connect(path)
+    connection.executescript(old_lead_schema)
+    connection.executescript(old_queue_schema)
+    connection.close()
+
+    db = LeadDB(str(path))
+    lead_columns = {row[1] for row in db.conn.execute('PRAGMA table_info(leads)')}
+    queue_columns = {row[1] for row in db.conn.execute('PRAGMA table_info(qualification_jobs)')}
+    assert {'outreach_context', 'outreach_pathways_json', 'has_actionable_pathway', 'recommended_action'} <= lead_columns
+    assert 'outreach_context' in queue_columns
+    db.close()
+
+
+def test_diagnostic_opportunity_can_be_persisted_for_notification_with_review_flag(tmp_path):
+    db = LeadDB(str(tmp_path / 'diagnostic-notification.sqlite3'))
+    url = 'https://www.reddit.com/r/writing/comments/diagnostic/post/'
+    db.upsert(SearchCandidate(url), Verification(
+        'PASS', True, False, False, None, 'public and date eligible', 'Manuscript feedback.'
+    ))
+    db.save_qualification(url, {
+        'service_match': 'Manuscript Diagnostic', 'intent': 'problem_discussion',
+        'summary': 'Evidence-backed diagnostic opportunity.', 'score': 30, 'confidence': 0.9,
+        'qualification_classification': 'diagnostic_opportunity',
+        'qualification_review_required': True, 'notification_eligible': True,
+        'has_actionable_pathway': True,
+        'outreach_pathways': {'google_docs': ['https://docs.google.com/document/d/abc/edit']},
+        'recommended_action': 'Review the opening 500 words.',
+    })
+    stored = db.get_lead(url)
+    assert stored['qualification_review_required'] == 1
+    assert stored['notification_eligible'] == 1
+    assert len(db.list_pending_notifications(60)) == 1
+
+
+def test_database_notification_gate_suppresses_qualified_lead_without_pathway(tmp_path):
+    db = LeadDB(str(tmp_path / 'no-outreach-pathway.sqlite3'))
+    url = 'https://www.facebook.com/author/posts/no-pathway'
+    db.upsert(SearchCandidate(url), Verification('PASS', True, False, False, None, 'eligible', 'Post text'))
+    db.save_qualification(url, {
+        'service_match': 'Beta Reading', 'intent': 'explicit_request', 'summary': 'Qualified lead',
+        'score': 99, 'confidence': 0.99, 'qualification_classification': 'qualified_lead',
+        'qualification_review_required': False, 'notification_eligible': True,
+        'has_actionable_pathway': False,
+    })
+    assert db.get_lead(url)['notification_eligible'] == 0
+    assert db.list_pending_notifications(60) == []

@@ -1,4 +1,6 @@
 """Search-provider adapters. Search discovers candidates; it never verifies a post."""
+from urllib.parse import urlparse
+
 import httpx
 
 from .models import SearchCandidate
@@ -6,11 +8,44 @@ from .models import SearchCandidate
 SERPER_ENDPOINT = 'https://google.serper.dev/search'
 GOOGLE_CSE_ENDPOINT = 'https://www.googleapis.com/customsearch/v1'
 
+SUPPORTED_HOSTS = (
+    'facebook.com',
+    'goodreads.com',
+    'reddit.com',
+    'threads.com',
+    'threads.net',
+    'substack.com',
+    'instagram.com',
+)
+
+# Search pages, profile utilities and tag aggregations are not individual posts.
+_EXCLUDED_PATH_SEGMENTS = {
+    'login', 'log-in', 'signup', 'sign-up', 'register', 'search',
+    'tag', 'tags', 'hashtag', 'hashtags',
+}
+
 
 def _search_result_date(item):
     """Return only a date explicitly supplied as a provider result field."""
     value = item.get('date')
     return str(value).strip() if value is not None and str(value).strip() else None
+
+
+def _supported_post_url(url: str) -> bool:
+    """Accept HTTPS URLs on supported platform hosts, excluding utility paths."""
+    try:
+        parsed = urlparse(str(url or '').strip())
+        host = (parsed.hostname or '').lower().rstrip('.')
+    except ValueError:
+        return False
+    if parsed.scheme.lower() != 'https' or not host:
+        return False
+    if not any(host == domain or host.endswith('.' + domain) for domain in SUPPORTED_HOSTS):
+        return False
+    segments = [part.lower() for part in (parsed.path or '').split('/') if part]
+    if not segments or any(part in _EXCLUDED_PATH_SEGMENTS for part in segments):
+        return False
+    return True
 
 
 class SerperSearch:
@@ -32,7 +67,7 @@ class SerperSearch:
         candidates = []
         for item in response.json().get('organic', []):
             url = item.get('link', '')
-            if 'facebook.com/' in url.lower():
+            if _supported_post_url(url):
                 candidates.append(SearchCandidate(
                     url=url,
                     title=item.get('title', ''),
@@ -68,12 +103,13 @@ class GoogleCSE:
         candidates = []
         for item in response.json().get('items', []):
             url = item.get('link', '')
-            if 'facebook.com/' in url.lower():
+            if _supported_post_url(url):
                 candidates.append(SearchCandidate(
                     url=url,
                     title=item.get('title', ''),
                     snippet=item.get('snippet', ''),
                     query_id=query_id,
+                    source_country=self.gl,
                     search_result_date=_search_result_date(item),
                 ))
         return candidates

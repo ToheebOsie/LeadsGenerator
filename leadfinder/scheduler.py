@@ -5,6 +5,7 @@ import logging
 import os
 import signal
 import threading
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -73,6 +74,7 @@ def run_due_jobs(db=None, now=None):
     """Run due scheduled jobs and one queued operator action."""
     database = db or LeadDB(settings.database_path)
     current = now or datetime.now(timezone.utc)
+    started = time.monotonic()
     outcomes = {
         'search_runs': 0, 'search_errors': 0, 'worker_runs': 0,
         'worker_errors': 0, 'operator_runs': 0, 'operator_errors': 0,
@@ -112,6 +114,8 @@ def run_due_jobs(db=None, now=None):
                 outcomes['search_errors'] += 1
                 logger.exception('Scheduled discovery failed for %s UTC', slot)
 
+    # Searches can take many minutes; leases and slots need the time as it is now.
+    current += timedelta(seconds=int(time.monotonic() - started))
     worker_slot = _qualification_slot(current)
     if manual_batch_ran:
         # A manual batch satisfies this five-minute processing slot. Do not run a

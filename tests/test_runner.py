@@ -13,7 +13,7 @@ class FakeDB:
         FakeDB.instance = self
     def upsert(self, candidate, verification, qualification, now):
         self.rows[candidate.url] = (candidate, verification, qualification)
-    def enqueue_qualification(self, url, post_text, now):
+    def enqueue_qualification(self, url, post_text, now, outreach_context=''):
         row = self.rows[url]
         if row[1].status == 'PASS' and row[1].public_access_verified and post_text:
             self.jobs.append((url, post_text))

@@ -2,6 +2,7 @@
 import re
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
+from urllib.parse import urlparse
 
 from .models import SearchCandidate, Verification
 
@@ -71,10 +72,12 @@ def evaluate_hard_filters(
 ) -> Verification:
     """Apply independent public-access and date-eligibility requirements.
 
-    A verified Facebook timestamp takes precedence. Only when it is absent may
-    a validated, successfully executed Google date-filter search establish
-    provisional date eligibility. This function never uses a Google result date
-    as the original Facebook publication date.
+    A verified source-platform timestamp takes precedence. Facebook records
+    retain the legacy ``facebook_timestamp`` basis; other supported platforms
+    use ``source_timestamp``. Only when the source timestamp is absent may a
+    validated, successfully executed Google date-filter search establish
+    provisional date eligibility. Google result dates are never treated as
+    original source-post dates.
     """
     # Preserve definitive access/source rejections produced by the verifier.
     if v.status == 'REJECT':
@@ -106,8 +109,15 @@ def evaluate_hard_filters(
     post_date = _utc_datetime(v.post_date)
     current = _utc_datetime(now)
     age_seconds = (current - post_date).total_seconds()
+    source_host = ''
+    if candidate and candidate.url:
+        try:
+            source_host = (urlparse(candidate.url).hostname or '').lower().rstrip('.')
+        except ValueError:
+            source_host = ''
+    facebook_source = source_host == 'facebook.com' or source_host.endswith('.facebook.com') or not source_host
     date_fields = {
-        'date_eligibility_basis': 'facebook_timestamp',
+        'date_eligibility_basis': 'facebook_timestamp' if facebook_source else 'source_timestamp',
         'date_confidence': 'high',
     }
     if age_seconds < 0:
@@ -127,6 +137,7 @@ def evaluate_hard_filters(
     return replace(
         v,
         status='PASS',
-        reason='Public access and verified Facebook publication-date filters passed',
+        reason=('Public access and verified Facebook publication-date filters passed'
+                if facebook_source else 'Public access and verified source-platform publication date passed'),
         **date_fields,
     )

@@ -62,7 +62,7 @@ class Settings:
     min_lead_score: int = int(os.getenv('MIN_LEAD_SCORE', '60'))
     ai_min_confidence: float = float(os.getenv('AI_MIN_CONFIDENCE', '0.65'))
     search_results_per_query: int = int(os.getenv('SEARCH_RESULTS_PER_QUERY', '10'))
-    search_query_limit: int = int(os.getenv('SEARCH_QUERY_LIMIT', '6'))
+    search_query_limit: int = int(os.getenv('SEARCH_QUERY_LIMIT', '13'))
     search_schedule_utc: tuple = _search_schedule()
     search_misfire_grace_minutes: int = int(os.getenv('SEARCH_MISFIRE_GRACE_MINUTES', '90'))
     scheduler_poll_seconds: int = int(os.getenv('SCHEDULER_POLL_SECONDS', '10'))

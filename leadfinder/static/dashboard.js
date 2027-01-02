@@ -1,6 +1,6 @@
 (() => {
   const $ = (id) => document.getElementById(id);
-  const state = { token: sessionStorage.getItem('sp_dashboard_token') || '', leadPage: 1, leadPageSize: 25, leadsLoaded: 0, leadTotal: 0, leadsRequestId: 0, refreshTimer: null, maxQueriesPerRun: 6, queryLabels: {} };
+  const state = { token: sessionStorage.getItem('sp_dashboard_token') || '', leadPage: 1, leadPageSize: 25, leadsLoaded: 0, leadTotal: 0, leadsRequestId: 0, refreshTimer: null, maxQueriesPerRun: 13, queryLabels: {} };
   const api = async (path, options = {}) => {
     const headers = { 'Content-Type': 'application/json', 'X-Admin-Token': state.token, ...(options.headers || {}) };
     const response = await fetch(path, { ...options, headers });
@@ -23,6 +23,31 @@
     ['readiness_urgency', 'Readiness / urgency', 10],
     ['target_market_fit', 'Target-market fit', 5],
   ];
+  const outreachCell = (lead) => {
+    const paths = parseObject(lead.outreach_pathways_json);
+    const items = [];
+    (Array.isArray(paths.emails) ? paths.emails : []).slice(0, 3).forEach((email) => {
+      const value = String(email || '');
+      if (/^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$/i.test(value)) {
+        items.push(`<a href="mailto:${esc(value)}">${esc(value)}</a>`);
+      }
+    });
+    (Array.isArray(paths.google_docs) ? paths.google_docs : []).slice(0, 3).forEach((url) => {
+      const value = String(url || '');
+      if (/^https?:\/\/(?:docs\.google\.com\/(?:document|forms)\/|forms\.gle\/)/i.test(value)) {
+        items.push(`<a href="${esc(value)}" target="_blank" rel="noopener noreferrer">Google Doc/Form</a>`);
+      }
+    });
+    if (paths.dm_invited) items.push('Explicit DM invitation');
+    if (['facebook', 'goodreads'].includes(paths.public_comment_platform)) {
+      items.push(`Public ${esc(paths.public_comment_platform)} comment`);
+    }
+    if (!items.length && !lead.has_actionable_pathway) return '';
+    const routes = items.length ? items.join(' · ') : 'Actionable route recorded';
+    const action = lead.recommended_action
+      ? `<p class="lead-outreach-action">${esc(lead.recommended_action)}</p>` : '';
+    return `<details class="lead-outreach"><summary>Outreach routes${items.length ? ` (${items.length})` : ''}</summary><div>${routes}${action}</div></details>`;
+  };
   const scoreCell = (lead) => {
     if (lead.qualification_job_status === 'QUEUED' || lead.qualification_job_status === 'PROCESSING') {
       const label = lead.qualification_job_status === 'PROCESSING' ? 'Recalculating…' : 'Recheck queued';
@@ -58,7 +83,7 @@
   const setFeedback = (id, message, error = false) => { $(id).textContent = message || ''; $(id).classList.toggle('error', !!error); };
   const loadQueries = async () => {
     const data = await api('/admin/queries');
-    state.maxQueriesPerRun = data.max_queries_per_run || data.default_query_limit || 6;
+    state.maxQueriesPerRun = data.max_queries_per_run || data.default_query_limit || 13;
     const defaults = new Set(data.default_query_ids || data.queries.slice(0, state.maxQueriesPerRun).map((item) => item.id));
     state.queryLabels = Object.fromEntries(data.queries.map((item) => [item.id, item.name || item.category || 'Search']));
     const groups = new Map();
@@ -84,6 +109,7 @@
     $('stat-queued').textContent = q.queued;
     $('stat-qualified').textContent = data.leads.qualified;
     $('stat-potential').textContent = data.leads.potential_clients || 0;
+    $('stat-diagnostic').textContent = data.leads.diagnostic_opportunities || 0;
     $('stat-failed').textContent = q.failed;
     $('stat-total').textContent = data.leads.total;
     $('queue-queued').textContent = q.queued;
@@ -123,7 +149,7 @@
     if (requestId !== state.leadsRequestId) return;
     const html = data.leads.map((lead) => {
       const classification = lead.qualification_classification || (lead.lead_score == null ? 'awaiting_analysis' : 'manual_review');
-      const labels = { qualified_lead:'Qualified lead', potential_client:'Potential client', not_qualified:'Not qualified', manual_review:'Manual review', awaiting_analysis:'Awaiting analysis' };
+      const labels = { qualified_lead:'Qualified lead', diagnostic_opportunity:'Diagnostic opportunity', potential_client:'Potential client', not_qualified:'Not qualified', manual_review:'Manual review', awaiting_analysis:'Awaiting analysis' };
       const blockReason = lead.qualification_block_reason || (lead.qualification_review_required ? 'Human review required' : '');
       const reviewCompleted = lead.qualification_review_status === 'completed' || Boolean(lead.qualification_completed_at);
       const reviewCell = lead.qualification_job_status === 'PROCESSING'
@@ -133,7 +159,7 @@
           : reviewCompleted
             ? `<span class="status-tag review-completed" title="AI qualification completed ${esc(dtFull(lead.qualification_completed_at))}">Completed</span>`
             : '<span class="status-tag review-pending">Not reviewed</span>';
-      return `<tr><td><a class="lead-title" target="_blank" rel="noopener" href="${esc(lead.post_url)}">${esc(lead.title || lead.post_url)}</a><span class="lead-sub">${esc(lead.post_url)}</span></td><td><time datetime="${esc(lead.discovered_at || lead.first_seen_at || '')}">${dtFull(lead.discovered_at || lead.first_seen_at)}</time></td><td title="Search region, not verified author residence">${esc((lead.search_country || lead.source_country || '—').toUpperCase())} / ${esc(lead.query_id ? `${lead.query_id} · ${state.queryLabels[lead.query_id] || 'Search'}` : '—')}</td><td><span class="status-tag status-${esc(lead.status)}">${esc(lead.status)}</span></td><td>${reviewCell}</td><td title="${esc(blockReason)}"><span class="status-tag qualification-${esc(classification)}">${esc(labels[classification] || classification)}</span>${lead.qualification_review_required ? '<span class="lead-sub">Review required</span>' : ''}</td><td>${scoreCell(lead)}</td><td>${esc(lead.intent || '—')}</td><td>${esc(lead.date_confidence || lead.date_eligibility_basis || '—')}</td></tr>`;
+      return `<tr><td><a class="lead-title" target="_blank" rel="noopener" href="${esc(lead.post_url)}">${esc(lead.title || lead.post_url)}</a><span class="lead-sub">${esc(lead.post_url)}</span></td><td><time datetime="${esc(lead.discovered_at || lead.first_seen_at || '')}">${dtFull(lead.discovered_at || lead.first_seen_at)}</time></td><td title="Search region, not verified author residence">${esc((lead.search_country || lead.source_country || '—').toUpperCase())} / ${esc(lead.query_id ? `${lead.query_id} · ${state.queryLabels[lead.query_id] || 'Search'}` : '—')}</td><td><span class="status-tag status-${esc(lead.status)}">${esc(lead.status)}</span></td><td>${reviewCell}</td><td title="${esc(blockReason)}"><span class="status-tag qualification-${esc(classification)}">${esc(labels[classification] || classification)}</span>${lead.qualification_review_required ? '<span class="lead-sub">Review required</span>' : ''}${outreachCell(lead)}</td><td>${scoreCell(lead)}</td><td>${esc(lead.intent || '—')}</td><td>${esc(lead.date_confidence || lead.date_eligibility_basis || '—')}</td></tr>`;
     }).join('');
     const openScores = new Set([...document.querySelectorAll('.score-inspector[open]')].map((el) => el.dataset.lead));
     $('lead-rows').innerHTML = html || '<tr><td colspan="9" class="empty-cell">No matching leads.</td></tr>';

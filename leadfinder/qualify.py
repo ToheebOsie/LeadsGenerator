@@ -11,12 +11,13 @@ import math
 import re
 import unicodedata
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
 GROQ_ENDPOINT = 'https://api.groq.com/openai/v1/chat/completions'
 GEMINI_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent'
-QUALIFICATION_PROMPT_VERSION = '6'
+QUALIFICATION_PROMPT_VERSION = '8'
 DEFAULT_MIN_CONFIDENCE = 0.65
 
 SERVICE_TERMS = {
@@ -58,7 +59,7 @@ SERVICE_TERMS = {
 
 SERVICE_MATCHES = [*SERVICE_TERMS.keys(), 'Unclear']
 INTENTS = ['explicit_request', 'problem_discussion', 'free_exchange', 'unclear']
-CLASSIFICATIONS = ['qualified_lead', 'potential_client', 'not_qualified']
+CLASSIFICATIONS = ['qualified_lead', 'diagnostic_opportunity', 'potential_client', 'not_qualified']
 SCORE_LIMITS = {
     'explicit_buying_intent': 30,
     'service_fit': 25,
@@ -139,7 +140,8 @@ _MODIFIERS = (
     r"fantasy|romance|sci-fi|thriller|memoir|ya|literary|horror|mystery|children's|and|or)[\s,/]+){0,5}"
 )
 _REQUEST = (
-    r"\b(?:looking for|looking to hire|seeking|in need of|need|needs|want|hiring|hire|iso|"
+    r"\b(?:(?<=\bi )need for|(?<=\bwe )need for|(?<=\bi have a )need for|(?<=\bwe have a )need for|"
+    r"looking for|looking to hire|seeking|in need of|need|needs|want|hiring|hire|iso|"
     r"recommend|recommendations for)\s+"
 )
 class _Filtered:
@@ -170,11 +172,28 @@ _FIRST_PERSON_RE = re.compile(r"\b(?:i|i'm|i've|i'd|my|we|we're|our|anyone|someo
 
 def _speaks_for_self(match, before, sentence):
     """Reject advice and generalities such as "every writer needs an editor"."""
-    if _SELF_QUESTION_RE.search(before):
+    if _SELF_QUESTION_RE.search(before) or _is_unaffordable(match, before):
         return False
     if _GENERIC_SUBJECT_RE.search(before) and re.match(r"(?:need|want|hir)", match.group(0), re.I):
         return False
     return not (_ADVICE_OPENER_RE.search(sentence) and not _FIRST_PERSON_RE.search(before))
+
+
+_CLAUSE_SPLIT_RE = re.compile(r"[,:]|\b(?:but|so|because)\b|\band\b(?=\s+(?:i|i'm|we|am)\b)", re.I)
+_CANNOT = (
+    r"\b(?:don't|dont|do not|doesn't|does not|can't|cant|cannot|couldn't|could not|unable to|not able to|"
+    r"no way|not in a position to|haven't|have not|not)\b(?!\s+(?:mind|wait|sure|know|certain)\b)"
+)
+_UNAFFORDABLE_RE = re.compile(
+    _CANNOT + r"(?:\W+[\w']+){0,6}?\W+(?:money|budget|funds|afford|justify)\b"
+    r"|" + _CANNOT + r"(?:\W+[\w']+){0,2}?\W+(?:pay|paying|spend)\b"
+    r"|\bno\s+(?:money|funds|budget)\b", re.I)
+
+
+def _is_unaffordable(match, before):
+    """True when the clause holding the match says the author cannot or will not pay."""
+    clause = _CLAUSE_SPLIT_RE.split(before)[-1] + match.group(0)
+    return bool(_UNAFFORDABLE_RE.search(clause))
 
 
 COMMERCIAL_BUYING_PATTERNS = [
@@ -200,6 +219,10 @@ PAYMENT_PATTERNS = [
     re.compile(r"\b(?:i|we)\s+have\s+(?:a\s+)?[$£€]\s?\d[\d,.]*\s+(?:budget|to spend)\b", re.I),
     re.compile(r"\b(?:budget|funds)\s*(?:is|of|:)?\s*[$£€]\s?\d[\d,.]*\b", re.I),
     re.compile(r"\b(?:i|we)\s+can\s+spend\s+[$£€]\s?\d[\d,.]*\b", re.I),
+]
+PAYMENT_PATTERNS = [
+    _Filtered(p, lambda match, before, sentence: not _is_unaffordable(match, before))
+    for p in PAYMENT_PATTERNS
 ]
 NEGATIVE_PAYMENT_RE = re.compile(
     r"\b(?:not willing to pay|not prepared to pay|unwilling to pay|can't pay|cannot pay|"
@@ -230,7 +253,7 @@ FREE_EXCHANGE_PATTERNS = [
     re.compile(r"\b(?:critique|beta)\s+partner\s+(?:swap|exchange)\b", re.I),
     re.compile(r"\b(?:volunteer|unpaid)\s+(?:beta|alpha)\s+(?:reader|reading)\b", re.I),
     re.compile(r"\b(?:beta|alpha)\s+swap\b", re.I),
-    re.compile(r"\b(?:no budget|can't pay|cannot pay|unable to pay|not able to pay|can't afford(?!\s+to\s+(?:get|mess|make|lose|miss|waste|screw|keep|delay|ignore)\b)|cannot afford(?!\s+to\s+(?:get|mess|make|lose|miss|waste|screw|keep|delay|ignore)\b)|not looking to pay|don't want to pay|do not want to pay|not willing to pay|not prepared to pay|unwilling to pay|won't pay|will not pay|unpaid)\b", re.I),
+    re.compile(r"\b(?:no budget|can't pay|cannot pay|unable to pay|not able to pay|can't afford(?!\s+to\s+(?:get|mess|make|lose|miss|waste|screw|keep|delay|ignore)\b)|cannot afford(?!\s+to\s+(?:get|mess|make|lose|miss|waste|screw|keep|delay|ignore)\b)|not looking to pay|don't want to pay|do not want to pay|not willing to pay|not prepared to pay|unwilling to pay|won't pay|will not pay|unpaid(?!\s+(?:leave|time off|bills?|invoices?)\b))\b", re.I),
 ]
 FREE_NEGATION_RE = re.compile(r"\b(?:not|never|don't|do not|no longer)(?:\s+(?:want|need|seek|looking for))?\s+(?:a\s+)?free\b", re.I)
 NEGATIVE_REQUEST_RE = re.compile(
@@ -292,6 +315,8 @@ SERVICE_EVIDENCE_PATTERNS = {
     'Copy Editing': re.compile(r"\b(?:copy editor|copy edit|copy editing|grammar|continuity|consistency|style sheet|spelling)\b", re.I),
     'Proofreading': re.compile(r"\b(?:proofreader|proofread|proofreading|typos|spelling|punctuation|final pass)\b", re.I),
 }
+_OTHER_MEDIA_RE = re.compile(
+    r"\b(?:videos?|photos?|films?|footage|youtube|tiktok|reels?|podcasts?|audio|thumbnails?|wedding)\b", re.I)
 AUTHOR_LOCATION_RE = re.compile(
     r"(?:\b(?:i am|i'm|we are|we're)\s+(?:an?\s+)?(?:[\w-]+\s+){0,2}(?:based|located|living)\s+in"
     r"|\b(?:i|we)\s+(?:live|reside)\s+in"
@@ -407,25 +432,89 @@ def _fold(value: str) -> str:
     return (value or '').replace('\u2019', "'").replace('\u2018', "'").replace('\u02bc', "'")
 
 
+EMAIL_RE = re.compile(r'\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b')
+GOOGLE_DOC_RE = re.compile(r'https?://(?:docs\.google\.com/(?:document|forms)/[^\s"\'<>\)\]]+|forms\.gle/[^\s"\'<>\)\]]+)', re.I)
+DM_INVITE_RE = re.compile(r'\b(?:dm|pm|message|inbox)\s+me\b', re.I)
+
+
+def _host_is(url: str, domain: str) -> bool:
+    try:
+        host = (urlparse(str(url or '')).hostname or '').lower().rstrip('.')
+    except ValueError:
+        return False
+    return host == domain or host.endswith('.' + domain)
+
+
+def extract_outreach_pathways(source: str, source_url: str = '', additional_context: str = '') -> dict[str, Any]:
+    """Find only explicit, publicly exposed contact routes; never infer permission."""
+    scan_text = '\n'.join(part for part in (str(source or ''), str(additional_context or ''), str(source_url or '')) if part)
+    emails = []
+    for value in EMAIL_RE.findall(scan_text):
+        local, _, domain = value.lower().partition('@')
+        if (local.startswith(('noreply', 'no-reply', 'donotreply', 'do-not-reply'))
+                or domain in {'example.com', 'example.org', 'example.net', 'localhost'}):
+            continue
+        if value.lower() not in {email.lower() for email in emails}:
+            emails.append(value)
+    docs = []
+    for match in GOOGLE_DOC_RE.findall(scan_text):
+        url = match.rstrip('.,;:!?')
+        if url not in docs:
+            docs.append(url)
+    # A DM invitation must appear in the post/search result itself. A generic
+    # profile biography saying 'DM me' is not permission to contact someone
+    # about a specific manuscript post. Profile context remains useful for
+    # published email addresses and document/contact links.
+    dm_text = '\n'.join(part for part in (str(source or ''), str(source_url or '')) if part)
+    dm_invited = bool(DM_INVITE_RE.search(_fold(dm_text)))
+    public_comment_platform = (
+        'facebook' if _host_is(source_url, 'facebook.com') else
+        'goodreads' if _host_is(source_url, 'goodreads.com') else None
+    )
+    return {
+        'emails': emails,
+        'google_docs': docs,
+        'dm_invited': dm_invited,
+        'public_comment_platform': public_comment_platform,
+    }
+
+
+def _recommended_outreach_action(pathways: dict[str, Any]) -> str:
+    if pathways.get('google_docs'):
+        return 'Review opening 500 words in Google Doc, leave 2-3 constructive craft comments, and follow up via email/thread.'
+    if pathways.get('emails'):
+        return 'Send personalized email referencing quoted manuscript detail + offer complimentary 500-word sample edit/diagnostic.'
+    if pathways.get('dm_invited'):
+        return 'Send requested DM referencing their post + offer complimentary 500-word sample edit/diagnostic.'
+    if pathways.get('public_comment_platform'):
+        platform = pathways['public_comment_platform'].capitalize()
+        return f'Reply publicly on {platform} with 2-3 sentences of actionable craft insight and ask permission to share a sample diagnostic.'
+    return ''
+
+
 def _matches_any(patterns, value: str) -> bool:
     return any(pattern.search(_fold(value)) for pattern in patterns)
 
 
 _ROLE_RE = re.compile(r"\b(proofread|line edit|copy ?edit|developmental edit|beta read|alpha read)", re.I)
 _CLAUSE_END_RE = re.compile(r"[.!?;,\n]|\bbut\b", re.I)
-_CLOSED_RE = re.compile(r"already|filled|booked|found|hired", re.I)
+_PAST_PROJECT_RE = re.compile(
+    r"\s*(?:an?\s+)?(?:editor\s+)?(?:for|on)\s+(?:my|our|the)\s+(?:last|previous|first|earlier)\b", re.I)
 
 
 def _is_negative_request(source: str) -> bool:
     """Block negated requests, unless they only decline a different, named service."""
     text = FREE_NEGATION_RE.sub(' ', _fold(source))
     for match in NEGATIVE_REQUEST_RE.finditer(text):
-        if _CLOSED_RE.search(match.group(0)):
-            return True
         end = _CLAUSE_END_RE.search(text, match.end())
         stop = end.start() if end else len(text)
         declined = _ROLE_RE.search(text[match.end():stop])
         if not declined:
+            rest = text[:match.start()] + ' . ' + text[match.end():]
+            # "I hired an editor for my last book" is history, not a refusal.
+            if (_PAST_PROJECT_RE.match(text[match.end():stop])
+                    and any(p.search(rest) for p in COMMERCIAL_BUYING_PATTERNS)):
+                continue
             return True
         rest = text[:match.start()] + ' . ' + text[stop:]
         wanted = [m.group(0) for p in COMMERCIAL_BUYING_PATTERNS for m in p.finditer(rest)]
@@ -534,7 +623,7 @@ def _rules_service(text: str) -> str:
 
 
 def _normalise(data: dict[str, Any], source: str, *, min_confidence: float = DEFAULT_MIN_CONFIDENCE,
-               min_score: int = 60) -> dict[str, Any]:
+               min_score: int = 60, source_url: str = '', outreach_context: str = '') -> dict[str, Any]:
     """Normalise untrusted model output and enforce evidence-backed policy."""
     source = str(source or '')
     raw_intent = str(data.get('intent', 'unclear')).lower().strip()
@@ -709,25 +798,68 @@ def _normalise(data: dict[str, Any], source: str, *, min_confidence: float = DEF
         else:
             classification = 'potential_client'
             block_reason = 'Relevant editorial need, but paid buying intent is not established.'
+    elif (service_match == 'General Editing' and intent == 'explicit_request'
+            and commercial_quote and commercial_in_source and not _OTHER_MEDIA_RE.search(source)):
+        classification = 'potential_client'
+        block_reason = 'Asks for an editor without saying what for; check the post before contacting.'
     else:
         classification = 'not_qualified'
         block_reason = 'No sufficiently evidenced match to a Second Pair Editorial service.'
 
     score = sum(breakdown.values())
+    # Contact routes are extracted deterministically from the original post,
+    # search snippet/title and (for Reddit) public profile description. The
+    # additional context is never passed into scoring or evidence verification.
+    outreach_pathways = extract_outreach_pathways(source, source_url, outreach_context)
+    has_actionable_pathway = bool(
+        outreach_pathways['emails'] or outreach_pathways['google_docs']
+        or outreach_pathways['dm_invited'] or outreach_pathways['public_comment_platform']
+    )
+
+    # The paid-purchase definition remains unchanged. Diagnostic opportunities
+    # are a separate, lower tier for evidenced manuscript problems with a real
+    # outreach route; they still require a high confidence score and are flagged
+    # for human review before contacting the author.
+    diagnostic_services = {
+        'Manuscript Diagnostic', 'Developmental Editing', 'Revision Review',
+        'Alpha Reading', 'Beta Reading',
+    }
+    diagnostic_opportunity = bool(
+        not blocked
+        and service_match in diagnostic_services
+        and service_evidence
+        and confidence >= 0.72
+        and (score >= 40 or bool(outreach_pathways['google_docs']))
+        and has_actionable_pathway
+    )
+    if classification != 'qualified_lead' and diagnostic_opportunity:
+        classification = 'diagnostic_opportunity'
+        block_reason = 'Evidence-backed editorial opportunity; human review is required before outreach.'
+
     review_required = bool(
-        classification == 'potential_client'
+        classification in {'potential_client', 'diagnostic_opportunity'}
         or confidence < min_confidence
         or (intent == 'explicit_request' and not commercial_quote)
         or (service_match != 'Unclear' and not service_evidence)
+        or (classification == 'qualified_lead' and not has_actionable_pathway)
     )
-    notification_eligible = bool(
+    qualified_notification = bool(
         classification == 'qualified_lead'
         and not free_exchange and not negative_request and not self_promotion
         and confidence >= min_confidence and score >= min_score
-        and commercial_quote and service_evidence
+        and commercial_quote and service_evidence and has_actionable_pathway
     )
+    diagnostic_notification = bool(
+        classification == 'diagnostic_opportunity' and diagnostic_opportunity
+        and has_actionable_pathway
+    )
+    notification_eligible = qualified_notification or diagnostic_notification
+    recommended_action = _recommended_outreach_action(outreach_pathways)
     if not notification_eligible and not block_reason:
-        block_reason = 'Does not meet all automatic notification safeguards.'
+        if not has_actionable_pathway and classification == 'qualified_lead':
+            block_reason = 'No actionable public outreach pathway was found; notification suppressed.'
+        else:
+            block_reason = 'Does not meet all automatic notification safeguards.'
 
     def explanation(key: str, accepted: bool, reason: str, evidence_key: str | None = None) -> str:
         if not accepted:
@@ -787,12 +919,15 @@ def _normalise(data: dict[str, Any], source: str, *, min_confidence: float = DEF
         'confidence': confidence,
         'qualification_classification': classification,
         'notification_eligible': notification_eligible,
+        'outreach_pathways': outreach_pathways,
+        'has_actionable_pathway': has_actionable_pathway,
+        'recommended_action': recommended_action,
         'qualification_review_required': review_required,
         'qualification_block_reason': block_reason[:500],
     }
 
 
-def qualify_rules(text: str) -> dict[str, Any]:
+def qualify_rules(text: str, *, source_url: str = '', outreach_context: str = '') -> dict[str, Any]:
     """Conservative deterministic classifier; never turns a free swap into a paid lead."""
     source = str(text or '')
     free_exchange = _is_free_exchange(source)
@@ -843,7 +978,7 @@ def qualify_rules(text: str) -> dict[str, Any]:
         },
         'confidence': confidence,
     }
-    return _normalise(raw, source)
+    return _normalise(raw, source, source_url=source_url, outreach_context=outreach_context)
 
 
 def _batch_prompt(candidates: list[dict[str, str]]) -> str:
@@ -851,7 +986,7 @@ def _batch_prompt(candidates: list[dict[str, str]]) -> str:
         {'candidate_id': str(item['candidate_id']), 'post_text': str(item['post_text'])[:12000]}
         for item in candidates
     ]
-    return 'Analyse these independent Facebook post candidates. Return one evidence-backed result for each candidate_id.\n\n' + json.dumps(payload, ensure_ascii=False)
+    return 'Analyse these independent public-platform author posts. Return one evidence-backed result for each candidate_id.\n\n' + json.dumps(payload, ensure_ascii=False)
 
 
 def _parse_results(raw: Any, candidates: list[dict[str, str]]) -> dict[str, dict[str, Any]]:
@@ -873,9 +1008,10 @@ def _parse_results(raw: Any, candidates: list[dict[str, str]]) -> dict[str, dict
 
 
 def normalise_qualification(data: dict[str, Any], post_text: str, *, min_confidence: float = DEFAULT_MIN_CONFIDENCE,
-                            min_score: int = 60) -> dict[str, Any]:
+                            min_score: int = 60, source_url: str = '', outreach_context: str = '') -> dict[str, Any]:
     """Public trust-boundary normalizer used again by the worker before persistence."""
-    return _normalise(data, post_text, min_confidence=min_confidence, min_score=min_score)
+    return _normalise(data, post_text, min_confidence=min_confidence, min_score=min_score,
+                      source_url=source_url, outreach_context=outreach_context)
 
 
 class BaseQualifier:

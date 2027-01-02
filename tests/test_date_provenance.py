@@ -115,3 +115,16 @@ def test_google_result_date_is_not_used_as_original_facebook_date():
     assert result.status == 'PASS'
     assert result.post_date is None
     assert candidate.search_result_date == 'Dec 27, 2026'
+
+
+def test_verified_non_facebook_source_timestamp_uses_generic_source_basis():
+    reddit_candidate = candidate_with_valid_filter(
+        url='https://www.reddit.com/r/writing/comments/abc/post/'
+    )
+    old_date = NOW - timedelta(days=30, seconds=1)
+    result = evaluate_hard_filters(
+        public_verification(old_date, status='PASS'), NOW, candidate=reddit_candidate
+    )
+    assert result.status == 'REJECT'
+    assert result.date_eligibility_basis == 'source_timestamp'
+    assert result.date_confidence == 'high'

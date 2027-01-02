@@ -141,7 +141,7 @@ def _parse_date(value):
 
 def _result(candidate, status, reason, *, public=False, auth=None, member=None,
             post_date=None, post_text="", response=None,
-            final_url=None, page_type="unknown", evidence=""):
+            final_url=None, page_type="unknown", evidence="", outreach_context=""):
     return Verification(
         status, public, auth, member, post_date, reason, post_text,
         http_status=getattr(response, "status_code", None),
@@ -150,10 +150,11 @@ def _result(candidate, status, reason, *, public=False, auth=None, member=None,
         page_type=page_type,
         verification_evidence=evidence,
         verified_at=datetime.now(timezone.utc).isoformat(),
+        outreach_context=str(outreach_context or '')[:4000],
     )
 
 
-def verify_public_post(candidate: SearchCandidate, client=None) -> Verification:
+def _verify_facebook_post(candidate: SearchCandidate, client=None) -> Verification:
     parsed = urlparse(candidate.url)
     host = (parsed.hostname or "").lower()
     if parsed.scheme != "https" or not (host == "facebook.com" or host.endswith(".facebook.com")):
@@ -280,3 +281,397 @@ def verify_public_post(candidate: SearchCandidate, client=None) -> Verification:
     finally:
         if owns_client:
             c.close()
+
+
+_VOID_TAGS = frozenset({
+    'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta',
+    'source', 'track', 'wbr',
+})
+
+
+class GoodreadsTopicParser(HTMLParser):
+    """Extract the first original-topic body block, never a reply collection."""
+    TARGET_TOKENS = {
+        'topicpost', 'topic_post', 'topicbody', 'topic_body', 'topictext',
+        'topic_text', 'discussiontopic', 'discussion_topic', 'postbody',
+        'post_body', 'commenttext', 'comment_text', 'messagebody',
+        'message_body',
+    }
+
+    def __init__(self):
+        super().__init__()
+        self.depth = 0
+        self.active_depth = None
+        self.parts = []
+        self.found = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag in _VOID_TAGS:
+            return
+        attrs = dict(attrs)
+        tokens = set((attrs.get('class') or '').lower().replace('-', '_').split())
+        tokens.update((attrs.get('id') or '').lower().replace('-', '_').split())
+        compact = {token.replace('_', '') for token in tokens}
+        target = bool(tokens & self.TARGET_TOKENS or compact & self.TARGET_TOKENS)
+        if not self.found and target and tag in {'div', 'article', 'section'}:
+            self.found = True
+            self.active_depth = self.depth
+        self.depth += 1
+
+    def handle_data(self, data):
+        if self.found and self.active_depth is not None:
+            self.parts.append(data)
+
+    def handle_endtag(self, tag):
+        if tag in _VOID_TAGS:
+            return
+        self.depth = max(0, self.depth - 1)
+        if self.found and self.active_depth is not None and self.depth <= self.active_depth:
+            self.active_depth = None
+
+    @property
+    def text(self):
+        return ' '.join(' '.join(self.parts).split()).strip()
+
+
+def _host_matches(host: str, domain: str) -> bool:
+    host = (host or '').lower().rstrip('.')
+    return host == domain or host.endswith('.' + domain)
+
+
+def _pending(candidate, reason, *, response=None, final_url=None, page_type='fetch_error', evidence=''):
+    return _result(candidate, 'PENDING', reason, response=response, final_url=final_url,
+                   page_type=page_type, evidence=evidence)
+
+
+def _response_failure(candidate, response, final_url):
+    if response.status_code in (401, 403):
+        return _pending(candidate, f'HTTP {response.status_code}; public access could not be established',
+                        response=response, final_url=final_url, page_type='http_access_block',
+                        evidence=f'HTTP status {response.status_code}; no post-specific restriction established')
+    if response.status_code == 429 or response.status_code >= 500 or response.status_code != 200:
+        return _pending(candidate, f'HTTP status {response.status_code}; verification inconclusive',
+                        response=response, final_url=final_url, page_type='http_error',
+                        evidence=f'HTTP status {response.status_code}')
+    return None
+
+
+def _new_public_client(client=None):
+    owns_client = client is None
+    c = client or httpx.Client(
+        timeout=15,
+        follow_redirects=True,
+        headers={'User-Agent': 'SecondPairPublicLeadVerifier/1.2'},
+    )
+    return c, owns_client
+
+
+def _get_with_headers(client, url, headers=None):
+    if headers:
+        return client.get(url, headers=headers)
+    return client.get(url)
+
+
+def _parse_human_date(value):
+    if not value:
+        return None
+    value = ' '.join(str(value).split())
+    parsed = _parse_date(value)
+    if parsed:
+        return parsed
+    for pattern in (
+        '%b %d, %Y', '%B %d, %Y', '%b %d %Y', '%B %d %Y',
+        '%Y-%m-%d', '%d %b %Y', '%d %B %Y',
+    ):
+        try:
+            return datetime.strptime(value, pattern).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    month_date = re.search(
+        r'\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|'
+        r'Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+'
+        r'\d{1,2},?\s+\d{4}\b', value, re.I,
+    )
+    if month_date:
+        return _parse_human_date(month_date.group(0))
+    return None
+
+
+def _parse_date_from_page(parser, page_text=''):
+    value = (parser.meta.get('article:published_time') or
+             parser.meta.get('og:published_time') or
+             parser.meta.get('datepublished') or
+             parser.meta.get('date') or
+             (parser.times[0] if parser.times else None))
+    return _parse_date(value) or _parse_human_date(page_text[:1000])
+
+
+def _goodreads_topic_url(url: str) -> bool:
+    parsed = urlparse(url)
+    return bool(
+        parsed.scheme == 'https'
+        and _host_matches(parsed.hostname or '', 'goodreads.com')
+        and re.match(r'^/topic/show/\d+(?:[-/]|$)', parsed.path or '', re.I)
+    )
+
+
+def _verify_goodreads(candidate: SearchCandidate, client=None) -> Verification:
+    if not _goodreads_topic_url(candidate.url):
+        return _result(candidate, 'REJECT', 'Goodreads URL is not an individual topic/show thread',
+                       page_type='non_post_page', evidence='Expected /topic/show/<topic-id> URL')
+    c, owns_client = _new_public_client(client)
+    try:
+        try:
+            response = c.get(candidate.url)
+        except httpx.HTTPError as exc:
+            return _pending(candidate, f'Public Goodreads topic could not be fetched: {type(exc).__name__}',
+                            page_type='fetch_error', evidence=type(exc).__name__)
+        final_url = str(response.url)
+        final = urlparse(final_url)
+        if not _host_matches(final.hostname or '', 'goodreads.com'):
+            return _result(candidate, 'PENDING', 'Goodreads redirected outside its public topic page',
+                           response=response, final_url=final_url, page_type='external_redirect',
+                           evidence=f'Final host is {final.hostname or "unknown"}')
+        failed = _response_failure(candidate, response, final_url)
+        if failed:
+            return failed
+        body = (response.text or '')[:2_000_000]
+        low = body.lower()
+        parser = MetaParser()
+        parser.feed(body)
+        topic_parser = GoodreadsTopicParser()
+        topic_parser.feed(body)
+        page_text = ' '.join(parser.text_parts)
+        # Goodreads may expose the topic summary in OG metadata even when the
+        # visual body uses an unfamiliar class name. Never substitute replies.
+        post_text = topic_parser.text or (parser.meta.get('og:description') or '').strip()
+        if not post_text and any(token in low for token in ('sign in', 'log in', 'login')):
+            return _pending(candidate, 'Goodreads returned a login/interstitial page; topic visibility is unverified',
+                            response=response, final_url=final_url, page_type='login_interstitial',
+                            evidence='No original-topic body or OG description exposed')
+        if not post_text:
+            return _pending(candidate, 'Goodreads page did not expose the original topic body',
+                            response=response, final_url=final_url, page_type='unidentified_html',
+                            evidence='No topic body selector or OG description found')
+        post_date = _parse_date_from_page(parser, page_text)
+        return _result(
+            candidate, 'PASS' if post_date else 'PENDING',
+            'Public Goodreads topic body extracted; apply age limit' if post_date else
+            'Public Goodreads topic body extracted, but publication date is unavailable',
+            public=True, auth=False, member=False, post_date=post_date,
+            post_text=post_text[:12000], response=response, final_url=final_url,
+            page_type='public_post_date_verified' if post_date else 'public_post_date_missing',
+            evidence='Original topic body extracted without subsequent replies' +
+                     ('; publication date extracted' if post_date else '; date metadata missing'),
+        )
+    finally:
+        if owns_client:
+            c.close()
+
+
+def _reddit_json_url(url: str) -> str:
+    parsed = urlparse(url)
+    path = (parsed.path or '').rstrip('/')
+    return parsed._replace(path=path + '.json', query='', fragment='').geturl()
+
+
+def _reddit_post_url(url: str) -> bool:
+    parsed = urlparse(url)
+    return bool(
+        parsed.scheme == 'https'
+        and _host_matches(parsed.hostname or '', 'reddit.com')
+        and re.match(r'^/r/[^/]+/comments/[^/]+(?:/[^/]*)?/?$', parsed.path or '', re.I)
+    )
+
+
+def _reddit_public_description(client, author):
+    """Best-effort public profile metadata; errors never block post verification."""
+    if not author or author in {'[deleted]', 'AutoModerator'}:
+        return ''
+    from urllib.parse import quote
+    profile_url = f'https://www.reddit.com/user/{quote(str(author), safe="")}/about.json'
+    try:
+        response = _get_with_headers(
+            client, profile_url,
+            headers={'User-Agent': 'SecondPairPublicLeadVerifier/1.2'},
+        )
+        if response.status_code != 200:
+            return ''
+        payload = response.json()
+        description = payload.get('data', {}).get('subreddit', {}).get('public_description', '')
+        return str(description or '')[:4000]
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError, KeyError):
+        return ''
+
+
+def _verify_reddit(candidate: SearchCandidate, client=None) -> Verification:
+    if not _reddit_post_url(candidate.url):
+        return _result(candidate, 'REJECT', 'Reddit URL is not an individual subreddit comments post',
+                       page_type='non_post_page', evidence='Expected /r/<subreddit>/comments/<id>/ URL')
+    c, owns_client = _new_public_client(client)
+    try:
+        try:
+            response = _get_with_headers(
+                c, _reddit_json_url(candidate.url),
+                headers={'User-Agent': 'SecondPairPublicLeadVerifier/1.2'},
+            )
+        except httpx.HTTPError as exc:
+            return _pending(candidate, f'Public Reddit post could not be fetched: {type(exc).__name__}',
+                            page_type='fetch_error', evidence=type(exc).__name__)
+        final_url = str(response.url)
+        final = urlparse(final_url)
+        if not _host_matches(final.hostname or '', 'reddit.com'):
+            return _result(candidate, 'PENDING', 'Reddit redirected outside its public post endpoint',
+                           response=response, final_url=final_url, page_type='external_redirect',
+                           evidence=f'Final host is {final.hostname or "unknown"}')
+        failed = _response_failure(candidate, response, final_url)
+        if failed:
+            return failed
+        try:
+            payload = response.json()
+            post = payload[0]['data']['children'][0]['data']
+        except (ValueError, TypeError, KeyError, IndexError):
+            return _pending(candidate, 'Reddit JSON response did not contain a post record',
+                            response=response, final_url=final_url, page_type='unidentified_json',
+                            evidence='Expected data[0].data.children[0].data')
+        selftext = str(post.get('selftext') or '').strip()
+        if selftext.lower() in {'[removed]', '[deleted]'}:
+            return _result(candidate, 'REJECT', 'Reddit post has been removed or deleted',
+                           response=response, final_url=final_url, page_type='removed_post',
+                           evidence=f'Reddit selftext is {selftext}')
+        title = str(post.get('title') or '').strip()
+        post_text = '\n'.join(part for part in (title, selftext) if part).strip()
+        if not post_text:
+            return _pending(candidate, 'Reddit post record did not expose title or selftext',
+                            response=response, final_url=final_url, page_type='empty_post',
+                            evidence='No title or selftext in public post JSON')
+        post_date = None
+        try:
+            timestamp = float(post.get('created_utc'))
+            post_date = datetime.fromtimestamp(timestamp, timezone.utc)
+        except (TypeError, ValueError, OverflowError, OSError):
+            pass
+        profile_description = _reddit_public_description(c, post.get('author'))
+        return _result(
+            candidate, 'PASS' if post_date else 'PENDING',
+            'Public Reddit post and publication timestamp extracted; apply age limit' if post_date else
+            'Public Reddit post extracted, but publication timestamp is unavailable',
+            public=True, auth=False, member=False, post_date=post_date,
+            post_text=post_text[:12000], response=response, final_url=final_url,
+            page_type='public_post_date_verified' if post_date else 'public_post_date_missing',
+            evidence='Public Reddit title/selftext extracted' +
+                     ('; author public profile description inspected' if profile_description else
+                      '; no public profile description exposed'),
+            outreach_context=profile_description,
+        )
+    finally:
+        if owns_client:
+            c.close()
+
+
+_THREADS_DOMAINS = ('threads.com', 'threads.net')
+_POST_PATHS = {
+    'threads.com': r'^/(?:@[^/]+/post|t)/[^/]+',
+    'threads.net': r'^/(?:@[^/]+/post|t)/[^/]+',
+    'instagram.com': r'^/(?:[^/]+/)?(?:p|reel|tv)/[^/]+',
+    'substack.com': r'^/(?:p/[^/]+|home/post/p-\d+|@[^/]+/(?:note/|p-)[^/]+)',
+}
+
+
+def _verify_public_html(candidate: SearchCandidate, domain: str, client=None) -> Verification:
+    parsed = urlparse(candidate.url)
+    if parsed.scheme != 'https' or not _host_matches(parsed.hostname or '', domain):
+        return _result(candidate, 'REJECT', f'URL is not an HTTPS {domain} URL',
+                       page_type='invalid_source', evidence='URL host/scheme validation failed')
+    if not re.match(_POST_PATHS[domain], parsed.path or '', re.I):
+        return _result(candidate, 'REJECT', f'{domain} URL does not identify a post page',
+                       page_type='non_post_page', evidence=f'Non-post path: {parsed.path}')
+    domains = _THREADS_DOMAINS if domain in _THREADS_DOMAINS else (domain,)
+    c, owns_client = _new_public_client(client)
+    try:
+        try:
+            response = c.get(candidate.url)
+        except httpx.HTTPError as exc:
+            return _pending(candidate, f'Public {domain} page could not be fetched: {type(exc).__name__}',
+                            page_type='fetch_error', evidence=type(exc).__name__)
+        final_url = str(response.url)
+        final = urlparse(final_url)
+        if not any(_host_matches(final.hostname or '', item) for item in domains):
+            return _result(candidate, 'PENDING', f'{domain} redirected outside its public post page',
+                           response=response, final_url=final_url, page_type='external_redirect',
+                           evidence=f'Final host is {final.hostname or "unknown"}')
+        failed = _response_failure(candidate, response, final_url)
+        if failed:
+            return failed
+        if (not re.match(_POST_PATHS[domain], final.path or '', re.I)
+                and not any(part in (final.path or '').lower() for part in ('/login', '/signin', '/checkpoint'))):
+            return _result(candidate, 'PENDING', f'{domain} redirected to a page that is not a post',
+                           response=response, final_url=final_url, page_type='non_post_page',
+                           evidence=f'Non-post path: {final.path}')
+        body = (response.text or '')[:2_000_000]
+        parser = MetaParser()
+        parser.feed(body)
+        description = (parser.meta.get('og:description') or
+                       parser.meta.get('twitter:description') or
+                       parser.meta.get('description') or '').strip()
+        article_text = ' '.join(' '.join(parser.article_parts).split()).strip()
+        post_text = description or article_text
+        date_value = (parser.meta.get('article:published_time') or
+                      parser.meta.get('og:published_time') or
+                      (parser.times[0] if parser.times else None))
+        post_date = _parse_date(date_value)
+        final_path = (final.path or '').lower()
+        low = body.lower()
+        login_redirect = any(part in final_path for part in ('/login', '/signin', '/checkpoint'))
+        login_words = ('log in to continue', 'sign in to continue', 'log in to view',
+                       'sign in to view', 'log in to see', 'sign in to see')
+        if not post_text and (login_redirect or any(term in low for term in login_words)):
+            return _pending(candidate, f'{domain} returned a login interstitial; post visibility is unverified',
+                            response=response, final_url=final_url, page_type='login_interstitial',
+                            evidence='Login indicators present and no OG description/article body exposed')
+        if not post_text:
+            return _pending(candidate, f'{domain} page did not expose identifiable post text',
+                            response=response, final_url=final_url, page_type='unidentified_html',
+                            evidence='No OG description, Twitter description or article body found')
+        # Do not count generic platform login boilerplate as the post itself.
+        if description and any(term in description.lower() for term in (
+            'log in to join the conversation', 'sign up to join the conversation',
+            'join the conversation', 'see what people are saying',
+        )):
+            return _pending(candidate, f'{domain} exposed platform login/marketing metadata, not post text',
+                            response=response, final_url=final_url, page_type='login_interstitial',
+                            evidence='OG description matched generic platform boilerplate')
+        page_type = 'public_post_date_verified' if post_date else 'public_post_date_missing'
+        return _result(
+            candidate, 'PASS' if post_date else 'PENDING',
+            f'Public {domain} post text and publication date extracted; apply age limit' if post_date else
+            f'Public {domain} post text extracted, but publication date is unavailable',
+            public=True, auth=False, member=False, post_date=post_date,
+            post_text=post_text[:12000], response=response, final_url=final_url,
+            page_type=page_type,
+            evidence='Public OG/article post text extracted' +
+                     ('; publication timestamp extracted' if post_date else '; publication timestamp missing'),
+        )
+    finally:
+        if owns_client:
+            c.close()
+
+
+def verify_public_post(candidate: SearchCandidate, client=None) -> Verification:
+    """Dispatch to conservative anonymous verifiers for supported public platforms."""
+    parsed = urlparse(candidate.url)
+    host = (parsed.hostname or '').lower()
+    if parsed.scheme != 'https':
+        return _result(candidate, 'REJECT', 'Only HTTPS public-post URLs are supported',
+                       page_type='invalid_source', evidence='URL scheme validation failed')
+    if _host_matches(host, 'facebook.com'):
+        return _verify_facebook_post(candidate, client)
+    if _host_matches(host, 'goodreads.com'):
+        return _verify_goodreads(candidate, client)
+    if _host_matches(host, 'reddit.com'):
+        return _verify_reddit(candidate, client)
+    for domain in (*_THREADS_DOMAINS, 'substack.com', 'instagram.com'):
+        if _host_matches(host, domain):
+            return _verify_public_html(candidate, domain, client)
+    return _result(candidate, 'REJECT', 'URL host is not on the supported public-platform allowlist',
+                   page_type='invalid_source', evidence=f'Unsupported host: {host or "unknown"}')
